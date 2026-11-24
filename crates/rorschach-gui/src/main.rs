@@ -1,10 +1,11 @@
 use image::{ImageBuffer, Rgba};
 use rorschach_core::{
-    cached_indicators_count, check_hash_threat_intel, list_active_connections,
-    scan_local_network, sync_free_threat_feed_with_progress, sync_known_devices,
-    toggle_device_block, ActiveConnection, NetworkDevice,
+    cached_indicators_count, check_hash_threat_intel, evaluate_connections_nids,
+    list_active_connections, scan_local_network, sync_free_threat_feed_with_progress,
+    sync_known_devices, toggle_device_block, ActiveConnection, NetworkDevice,
 };
 use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -100,7 +101,10 @@ fn to_ui_devices(list: &[NetworkDevice]) -> ModelRc<UiDevice> {
     ModelRc::from(Rc::new(VecModel::from(ui_list)))
 }
 
-fn to_ui_connections(list: &[ActiveConnection]) -> ModelRc<UiConnection> {
+fn to_ui_connections(
+    list: &[ActiveConnection],
+    flagged_ips: &HashSet<String>,
+) -> ModelRc<UiConnection> {
     let ui_list: Vec<UiConnection> = list
         .iter()
         .map(|c| UiConnection {
@@ -110,6 +114,7 @@ fn to_ui_connections(list: &[ActiveConnection]) -> ModelRc<UiConnection> {
             resolved_host: c.resolved_host.clone().into(),
             state: c.state.clone().into(),
             blocked: c.blocked,
+            threat_match: flagged_ips.contains(&c.remote_ip),
         })
         .collect();
     ModelRc::from(Rc::new(VecModel::from(ui_list)))
@@ -317,12 +322,39 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Refrescar conexiones externas activas
+    // Refrescar conexiones externas activas + evaluación NIDS en segundo plano
     let ui_weak = ui.as_weak();
     ui.on_refresh_connections(move || {
         if let Some(ui) = ui_weak.upgrade() {
-            let conns = list_active_connections();
-            ui.set_connections(to_ui_connections(&conns));
+            let ui_cb = ui.as_weak();
+            std::thread::spawn(move || {
+                let conns = list_active_connections();
+                let nids_eval = evaluate_connections_nids(&conns);
+
+                let mut flagged_ips = nids_eval.matched_ips;
+                for alert in &nids_eval.alerts {
+                    flagged_ips.insert(alert.remote_ip.clone());
+                }
+
+                let alerts_count = nids_eval.alerts.len();
+                let summary_text = if alerts_count == 0 {
+                    "NIDS activo • Sin coincidencias con la base de amenazas ni señales anómalas.".to_string()
+                } else {
+                    let first = &nids_eval.alerts[0];
+                    format!(
+                        "Alerta NIDS ({}): {} ({}:{}) — {}",
+                        alerts_count, first.severity, first.remote_ip, first.remote_port, first.reason
+                    )
+                };
+
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(u) = ui_cb.upgrade() {
+                        u.set_nids_alerts_count(alerts_count as i32);
+                        u.set_nids_summary_text(summary_text.into());
+                        u.set_connections(to_ui_connections(&conns, &flagged_ips));
+                    }
+                });
+            });
         }
     });
 

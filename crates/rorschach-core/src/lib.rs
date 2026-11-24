@@ -11,6 +11,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub mod updater;
+pub mod nids;
+pub use nids::{evaluate_connections_nids, load_local_threat_indicators, NidsAlert, NidsEvaluation};
 pub use updater::{
     cached_indicators_count, check_github_release, sync_free_threat_feed,
     sync_free_threat_feed_with_progress,
@@ -414,6 +416,16 @@ pub async fn check_hash_threat_intel(path_str: &str) -> Result<FileScanReport> {
 
     let (sha256, size_bytes) = compute_file_sha256(path)?;
 
+    let local_indicators = load_local_threat_indicators();
+    if local_indicators.iter().any(|ind| ind == &sha256.to_lowercase()) {
+        return Ok(FileScanReport {
+            file_name,
+            sha256,
+            size_bytes,
+            status: "AMENAZA DETECTADA en caché local de inteligencia de amenazas".to_string(),
+            is_threat: true,
+        });
+    }
     let client = reqwest::Client::builder()
         .user_agent("Rorschach-Shield/0.1")
         .timeout(std::time::Duration::from_secs(10))
