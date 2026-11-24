@@ -1,0 +1,19 @@
+[package]
+name = "rorschach-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+slint.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+image = "0.25"
+rorschach-core = { path = "../rorschach-core" }
+
+[build-dependencies]
+slint-build = "1.8"
+image = "0.25"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

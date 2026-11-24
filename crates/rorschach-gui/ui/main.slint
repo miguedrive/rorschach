@@ -1,0 +1,687 @@
+import { Button, Switch, LineEdit, VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
+
+export struct UiDevice {
+    ip: string,
+    mac: string,
+    hostname: string,
+    label: string,
+    is-gateway: bool,
+    is-self: bool,
+    blocked: bool,
+}
+
+export struct UiConnection {
+    local-addr: string,
+    remote-ip: string,
+    remote-port: string,
+    resolved-host: string,
+    state: string,
+    blocked: bool,
+}
+
+component RorschachMark inherits Rectangle {
+    in property <image> emblem-image;
+    width: 42px;
+    height: 42px;
+    border-radius: 21px;
+    clip: true;
+    background: #0b0e13;
+
+    Image {
+        source: root.emblem-image;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+}
+
+component SideNavTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> locked: false;
+    callback clicked();
+
+    height: 44px;
+    border-radius: 6px;
+    background: active ? #1b2430 : transparent;
+    opacity: locked ? 0.4 : 1.0;
+
+    TouchArea {
+        enabled: !root.locked;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalBox {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: start;
+
+        Rectangle {
+            width: 3px;
+            height: 18px;
+            border-radius: 2px;
+            background: active ? #3fb950 : transparent;
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: active ? 700 : 500;
+            color: active ? #f0f6fc : #9aa5b4;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Rorschach";
+    icon: root.window-icon;
+    min-width: 940px;
+    min-height: 620px;
+    background: #12171f;
+
+    in-out property <image> window-icon;
+    in-out property <int> current-tab: 0;
+    in-out property <bool> shield-enabled: true;
+    in-out property <bool> advanced-mode: false;
+    in-out property <string> feedback-message: "Escudo activo • Red local monitoreada sin invasión";
+    in-out property <bool> feedback-is-error: false;
+    in-out property <[UiDevice]> devices: [];
+    in-out property <[UiConnection]> connections: [];
+
+    // Verificador SHA256
+    in-out property <string> file-path-input: "";
+    in-out property <string> scan-result-text: "Ingresá la ruta de un archivo para verificar su hash SHA256 de forma local.";
+    in-out property <bool> scan-result-threat: false;
+    in-out property <bool> scanning-file: false;
+
+    // Actualizaciones
+    in-out property <int> threat-indicators-count: 0;
+    in-out property <string> update-status-text: "Firmas locales listas para sincronizar con feeds gratuitos de amenazas.";
+    in-out property <bool> updating-feeds: false;
+    in-out property <float> download-progress: 0.0;
+    in-out property <string> download-speed-text: "";
+
+    callback refresh-network();
+    callback toggle-block(int);
+    callback scan-file(string);
+    callback sync-updates();
+    callback refresh-connections();
+    callback block-remote-ip(int);
+
+    HorizontalBox {
+        spacing: 0px;
+        padding: 0px;
+
+        // ==================== RAIL LATERAL ====================
+        Rectangle {
+            width: 215px;
+            background: #0c1016;
+
+            VerticalBox {
+                padding: 20px;
+                spacing: 20px;
+
+                HorizontalBox {
+                    spacing: 12px;
+                    alignment: start;
+                    RorschachMark {
+                        emblem-image: root.window-icon;
+                    }
+                    VerticalBox {
+                        spacing: 1px;
+                        alignment: center;
+                        Text {
+                            text: "Rorschach";
+                            font-size: 16px;
+                            font-weight: 800;
+                            color: #f0f6fc;
+                        }
+                        Text {
+                            text: "GPLv3 • v0.1";
+                            font-size: 11px;
+                            color: #6e7887;
+                        }
+                    }
+                }
+
+                VerticalBox {
+                    spacing: 4px;
+
+                    SideNavTab {
+                        label: "Estado y Red";
+                        active: root.current-tab == 0;
+                        locked: false;
+                        clicked => { root.current-tab = 0; }
+                    }
+
+                    SideNavTab {
+                        label: "Actualizaciones";
+                        active: root.current-tab == 2;
+                        locked: false;
+                        clicked => { root.current-tab = 2; }
+                    }
+
+                    SideNavTab {
+                        label: "Verificador SHA256";
+                        active: root.current-tab == 1 && root.advanced-mode;
+                        locked: !root.advanced-mode;
+                        clicked => {
+                            if root.advanced-mode {
+                                root.current-tab = 1;
+                            }
+                        }
+                    }
+
+                    SideNavTab {
+                        label: "Conexiones Activas";
+                        active: root.current-tab == 3 && root.advanced-mode;
+                        locked: !root.advanced-mode;
+                        clicked => {
+                            if root.advanced-mode {
+                                root.current-tab = 3;
+                                root.refresh-connections();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                VerticalBox {
+                    spacing: 6px;
+                    Rectangle {
+                        height: 1px;
+                        background: #1c232e;
+                    }
+                    HorizontalBox {
+                        padding-top: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: "Modo avanzado";
+                            font-size: 12px;
+                            color: #9aa5b4;
+                            vertical-alignment: center;
+                        }
+                        Switch {
+                            checked <=> root.advanced-mode;
+                            toggled => {
+                                if !root.advanced-mode && (root.current-tab == 1 || root.current-tab == 3) {
+                                    root.current-tab = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+            background: #1e2633;
+        }
+
+        // ==================== LIENZO PRINCIPAL ====================
+        VerticalBox {
+            horizontal-stretch: 1;
+            padding-top: 26px;
+            padding-bottom: 24px;
+            padding-left: 32px;
+            padding-right: 32px;
+            spacing: 22px;
+
+            // 1. Banda superior de estado
+            Rectangle {
+                height: 76px;
+                border-radius: 8px;
+                background: shield-enabled ? #16221d : #191d24;
+
+                HorizontalBox {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    alignment: space-between;
+
+                    HorizontalBox {
+                        spacing: 14px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 12px;
+                            height: 12px;
+                            border-radius: 6px;
+                            background: shield-enabled ? #3fb950 : #6e7681;
+                        }
+
+                        VerticalBox {
+                            spacing: 2px;
+                            alignment: center;
+                            Text {
+                                text: shield-enabled ? "Tu red y equipo están protegidos" : "Protección en pausa";
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: #f0f6fc;
+                            }
+                            Text {
+                                text: root.feedback-message;
+                                font-size: 12px;
+                                color: root.feedback-is-error ? #f85149 : #8b949e;
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 14px;
+                        alignment: center;
+
+                        Button {
+                            text: "Escanear Red";
+                            clicked => { root.refresh-network(); }
+                        }
+
+                        Switch {
+                            checked <=> root.shield-enabled;
+                        }
+                    }
+                }
+            }
+
+            // 2. PESTAÑA 0: ESTADO Y RED
+            if current-tab == 0: VerticalBox {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                HorizontalBox {
+                    alignment: space-between;
+                    Text {
+                        text: "Dispositivos conectados (" + root.devices.length + ")";
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                    }
+                    Text {
+                        text: "Gateway y equipo local protegidos por seguridad";
+                        font-size: 12px;
+                        color: #6e7887;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalBox {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: "DISPOSITIVO / IP";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 2;
+                    }
+                    Text {
+                        text: "DIRECCIÓN MAC";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "ACCIÓN";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-alignment: right;
+                        width: 120px;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for dev[idx] in root.devices: VerticalBox {
+                        spacing: 0px;
+
+                        Rectangle {
+                            height: 54px;
+                            background: dev.blocked ? #241518 : transparent;
+                            border-radius: 6px;
+
+                            HorizontalBox {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+
+                                VerticalBox {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    horizontal-stretch: 2;
+                                    Text {
+                                        text: dev.ip;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        color: dev.blocked ? #f85149 : #f0f6fc;
+                                    }
+                                    Text {
+                                        text: dev.hostname + "  •  " + dev.label;
+                                        font-size: 11px;
+                                        color: #8b949e;
+                                    }
+                                }
+
+                                Text {
+                                    text: dev.mac;
+                                    font-size: 12px;
+                                    color: #9aa5b4;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+
+                                HorizontalBox {
+                                    width: 120px;
+                                    alignment: end;
+
+                                    if !dev.is-gateway && !dev.is-self: Button {
+                                        text: dev.blocked ? "Desbloquear" : "Bloquear";
+                                        clicked => { root.toggle-block(idx); }
+                                    }
+
+                                    if dev.is-gateway: Text {
+                                        text: "Gateway Seguro";
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: #3fb950;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if dev.is-self: Text {
+                                        text: "Este Equipo";
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        color: #58a6ff;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #19202b;
+                        }
+                    }
+                }
+            }
+
+            // 3. PESTAÑA 1: VERIFICADOR SHA256 (MODO AVANZADO)
+            if current-tab == 1 && advanced-mode: VerticalBox {
+                vertical-stretch: 1;
+                spacing: 16px;
+
+                Text {
+                    text: "Verificador de archivos por hash SHA256";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #f0f6fc;
+                }
+
+                Text {
+                    text: "Calculamos el hash SHA256 localmente en tu equipo sin subir archivos privados. Solo consultamos el hash contra bases gratuitas de amenazas.";
+                    font-size: 12px;
+                    color: #8b949e;
+                    wrap: word-wrap;
+                }
+
+                HorizontalBox {
+                    spacing: 12px;
+                    LineEdit {
+                        placeholder-text: "Ruta del archivo a verificar...";
+                        text <=> root.file-path-input;
+                    }
+                    Button {
+                        text: root.scanning-file ? "Analizando..." : "Analizar";
+                        enabled: !root.scanning-file;
+                        clicked => { root.scan-file(root.file-path-input); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                Rectangle {
+                    border-radius: 8px;
+                    background: root.scan-result-threat ? #261519 : #161c26;
+
+                    Text {
+                        text: root.scan-result-text;
+                        font-size: 12px;
+                        color: root.scan-result-threat ? #f85149 : #c9d1d9;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+
+            // 4. PESTAÑA 2: ACTUALIZACIONES E INTELIGENCIA DE AMENAZAS
+            if current-tab == 2: VerticalBox {
+                vertical-stretch: 1;
+                spacing: 16px;
+
+                Text {
+                    text: "Actualizaciones e Inteligencia de Amenazas";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #f0f6fc;
+                }
+
+                Text {
+                    text: "Sincronizá listas públicas y gratuitas de indicadores de amenazas para mantener tu caché local al día sin enviar datos personales.";
+                    font-size: 12px;
+                    color: #8b949e;
+                    wrap: word-wrap;
+                }
+
+                HorizontalBox {
+                    spacing: 16px;
+                    alignment: start;
+
+                    Button {
+                        text: root.updating-feeds ? "Sincronizando..." : "Actualizar Base de Amenazas";
+                        enabled: !root.updating-feeds;
+                        clicked => { root.sync-updates(); }
+                    }
+
+                    Text {
+                        text: "Indicadores en caché: " + root.threat-indicators-count;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #3fb950;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.updating-feeds || root.download-progress > 0.0: VerticalBox {
+                    spacing: 6px;
+
+                    HorizontalBox {
+                        alignment: space-between;
+                        Text {
+                            text: root.updating-feeds ? "Sincronizando feed..." : "Estado de sincronización";
+                            font-size: 11px;
+                            color: #8b949e;
+                        }
+                        Text {
+                            text: root.download-speed-text;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #58a6ff;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: #1c232e;
+
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            width: parent.width * Math.clamp(root.download-progress, 0.0, 1.0);
+                            background: #3fb950;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                Rectangle {
+                    border-radius: 8px;
+                    background: #161c26;
+
+                    Text {
+                        text: root.update-status-text;
+                        font-size: 12px;
+                        color: #c9d1d9;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+
+            // 5. PESTAÑA 3: CONEXIONES ACTIVAS (MODO AVANZADO)
+            if current-tab == 3 && advanced-mode: VerticalBox {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                HorizontalBox {
+                    alignment: space-between;
+                    Text {
+                        text: "Conexiones Externas Activas (" + root.connections.length + ")";
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                    }
+                    Button {
+                        text: "Actualizar Conexiones";
+                        clicked => { root.refresh-connections(); }
+                    }
+                }
+
+                HorizontalBox {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: "DESTINO / HOST RESUELTO";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 3;
+                    }
+                    Text {
+                        text: "ESTADO";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "FIREWALL";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-alignment: right;
+                        width: 110px;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for conn[idx] in root.connections: VerticalBox {
+                        spacing: 0px;
+
+                        Rectangle {
+                            height: 54px;
+                            background: conn.blocked ? #241518 : transparent;
+                            border-radius: 6px;
+
+                            HorizontalBox {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+
+                                VerticalBox {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    horizontal-stretch: 3;
+
+                                    Text {
+                                        text: conn.remote-ip + ":" + conn.remote-port;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: conn.blocked ? #f85149 : #f0f6fc;
+                                    }
+
+                                    Text {
+                                        text: conn.resolved-host;
+                                        font-size: 11px;
+                                        color: #58a6ff;
+                                    }
+                                }
+
+                                Text {
+                                    text: conn.state;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: #8b949e;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+
+                                HorizontalBox {
+                                    width: 110px;
+                                    alignment: end;
+
+                                    Button {
+                                        text: conn.blocked ? "Bloqueada" : "Bloquear IP";
+                                        clicked => { root.block-remote-ip(idx); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #19202b;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

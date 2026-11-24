@@ -1,0 +1,16 @@
+[package]
+name = "rorschach-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+default-net.workspace = true
+dns-lookup = "2.0"
+sha2.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rorschach-os = { path = "../rorschach-os" }
