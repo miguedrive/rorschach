@@ -89,7 +89,7 @@ where
     Ok(String::from_utf8_lossy(&body_bytes).to_string())
 }
 
-/// Descarga y unifica feeds públicos gratuitos de IPs atacantes, bots y malware
+/// Descarga y unifica feeds públicos gratuitos de botnets C2, atacantes y malware
 pub async fn sync_free_threat_feed_with_progress<F>(mut on_progress: F) -> Result<(usize, String)>
 where
     F: FnMut(DownloadProgress),
@@ -109,6 +109,14 @@ where
             "https://lists.blocklist.de/lists/bots.txt",
         ),
         (
+            "SSLBL abuse.ch (Botnet C2)",
+            "https://sslbl.abuse.ch/blacklist/sslipblacklist.txt",
+        ),
+        (
+            "Feodo Tracker abuse.ch (Botnet C2)",
+            "https://feodotracker.abuse.ch/downloads/ipblocklist.txt",
+        ),
+        (
             "URLhaus abuse.ch (Malware/Botnets)",
             "https://urlhaus.abuse.ch/downloads/text_online/",
         ),
@@ -123,6 +131,11 @@ where
             for line in raw_text.lines() {
                 let trimmed = line.trim().to_lowercase();
                 if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    // Extraer IP limpia si la línea viene en formato IP o IP:puerto
+                    let candidate = trimmed.split(':').next().unwrap_or("").trim();
+                    if !candidate.is_empty() && unique_indicators.insert(candidate.to_string()) {
+                        added += 1;
+                    }
                     if unique_indicators.insert(trimmed) {
                         added += 1;
                     }

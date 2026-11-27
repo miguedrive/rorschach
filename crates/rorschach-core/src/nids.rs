@@ -24,17 +24,25 @@ pub struct NidsEvaluation {
 }
 
 const MINER_PORT_HINTS: &[(u16, &str)] = &[
+    (3002, "Puerto de pool de minería / ZEC (3002)"),
+    (3004, "Puerto de pool de minería / DASH (3004)"),
+    (3015, "Puerto de pool de minería / KAS (3015)"),
     (3333, "Puerto Stratum típico de minería (3333)"),
     (4444, "Puerto Stratum / shell remoto frecuente en mineros y bots (4444)"),
     (5555, "Puerto Stratum / pool de minería (5555)"),
     (7777, "Puerto de pool / nodo de minería (7777)"),
+    (8333, "Puerto de red / pool cripto (8333)"),
     (14444, "Puerto Stratum TLS/SSL común en mineros (14444)"),
+    (17070, "Puerto Stratum TLS alternativo (17070)"),
     (45560, "Puerto habitual de pools Monero/RandomX (45560)"),
+    (50001, "Puerto Stratum / TCP clásico (50001)"),
+    (50002, "Puerto Stratum / TLS clásico (50002)"),
 ];
 
 const POOL_HOST_KEYWORDS: &[&str] = &[
     "stratum",
     "miningpool",
+    "mineria",
     "nanopool",
     "f2pool",
     "2miners",
@@ -50,6 +58,26 @@ const POOL_HOST_KEYWORDS: &[&str] = &[
     "poolin",
     "antpool",
     "viabtc",
+    "hashvault",
+    "zergpool",
+    "miningrigrentals",
+    "solofury",
+];
+
+const BOTNET_HOST_KEYWORDS: &[&str] = &[
+    "botnet",
+    "cnc",
+    "c2.",
+    "-c2.",
+    "irc",
+    "ddos",
+    "xmrig",
+    "stealer",
+    "emotet",
+    "trickbot",
+    "qakbot",
+    "dridex",
+    "mirai",
 ];
 
 const KNOWN_MINER_PROCESSES: &[&str] = &[
@@ -170,7 +198,8 @@ fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
                                 remote_port: format!("PID {}", pid),
                                 resolved_host: "Proceso local en ejecución".to_string(),
                                 severity: "ALTA".to_string(),
-                                reason: "Binario activo coincide con software de minería GPU/CPU".to_string(),
+                                reason: "Binario activo coincide con software de minería GPU/CPU"
+                                    .to_string(),
                                 blockable_ip: None,
                             });
                         }
@@ -200,7 +229,8 @@ fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
                                 remote_port: format!("PID {}", pid),
                                 resolved_host: "Proceso local en ejecución".to_string(),
                                 severity: "ALTA".to_string(),
-                                reason: "Binario activo coincide con software de minería GPU/CPU".to_string(),
+                                reason: "Binario activo coincide con software de minería GPU/CPU"
+                                    .to_string(),
                                 blockable_ip: None,
                             });
                         }
@@ -213,7 +243,7 @@ fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
     alerts
 }
 
-/// Evalúa continuamente conexiones externas, feeds públicos de atacantes/bots y procesos mineros
+/// Evalúa conexiones externas contra feeds de botnets/atacantes, pools de minería y anomalías
 pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation {
     let indicators = load_local_threat_indicators();
     let mut alerts = Vec::new();
@@ -221,10 +251,8 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
     let mut seen_keys = HashSet::new();
     let now_ts = current_unix_timestamp_str();
 
-    // 1. Verificar procesos mineros activos
     alerts.extend(detect_active_miner_processes(&now_ts));
 
-    // 2. Contar puertos distintos por IP remota (comportamiento anómalo / ráfagas)
     let mut ports_per_ip: HashMap<String, HashSet<String>> = HashMap::new();
     for conn in connections {
         ports_per_ip
@@ -233,16 +261,18 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
             .insert(conn.remote_port.clone());
     }
 
-    // 3. Evaluar cada conexión activa
     for conn in connections {
         let ip_lower = conn.remote_ip.to_lowercase();
         let host_lower = conn.resolved_host.to_lowercase();
         let port_num = conn.remote_port.parse::<u16>().unwrap_or(0);
+        let has_ptr = !host_lower.starts_with("sin registro");
 
-        // A) Contraste contra APIs/feeds libres de atacantes, bots y C2
+        // A) Contraste contra feeds públicos descargados (Blocklist.de, SSLBL, Feodo Tracker, URLhaus)
         let feed_hit = indicators.contains(&ip_lower)
-            || (!host_lower.starts_with("sin registro")
-                && indicators.iter().any(|ind| ind.len() > 4 && host_lower.contains(ind)));
+            || (has_ptr
+                && indicators
+                    .iter()
+                    .any(|ind| ind.len() > 4 && host_lower.contains(ind)));
 
         if feed_hit {
             matched_ips.insert(conn.remote_ip.clone());
@@ -255,20 +285,38 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
                     remote_port: conn.remote_port.clone(),
                     resolved_host: conn.resolved_host.clone(),
                     severity: "ALTA".to_string(),
-                    reason: "IP o dominio reportado en feeds públicos de atacantes/botnets".to_string(),
+                    reason: "IP o dominio listado en feeds públicos de botnets C2 / atacantes"
+                        .to_string(),
                     blockable_ip: Some(conn.remote_ip.clone()),
                 });
             }
         }
 
-        // B) Detección de minería oculta (puertos Stratum + dominios de pools)
+        // B) Palabras clave de botnets / C2 en el host resuelto
+        let botnet_host = has_ptr && BOTNET_HOST_KEYWORDS.iter().any(|kw| host_lower.contains(kw));
+        if botnet_host {
+            matched_ips.insert(conn.remote_ip.clone());
+            let key = format!("bothost:{}:{}", conn.remote_ip, conn.remote_port);
+            if seen_keys.insert(key) {
+                alerts.push(NidsAlert {
+                    timestamp: now_ts.clone(),
+                    category: "BOT / ATAQUE".to_string(),
+                    remote_ip: conn.remote_ip.clone(),
+                    remote_port: conn.remote_port.clone(),
+                    resolved_host: conn.resolved_host.clone(),
+                    severity: "ALTA".to_string(),
+                    reason: "Nombre de host asociado a infraestructura de botnet o C2".to_string(),
+                    blockable_ip: Some(conn.remote_ip.clone()),
+                });
+            }
+        }
+
+        // C) Detección de pools de minería y puertos Stratum
         let miner_port = MINER_PORT_HINTS
             .iter()
             .find(|(p, _)| *p == port_num)
             .map(|(_, desc)| *desc);
-        let miner_host = POOL_HOST_KEYWORDS
-            .iter()
-            .any(|kw| !host_lower.starts_with("sin registro") && host_lower.contains(kw));
+        let miner_host = has_ptr && POOL_HOST_KEYWORDS.iter().any(|kw| host_lower.contains(kw));
 
         if miner_port.is_some() || miner_host {
             matched_ips.insert(conn.remote_ip.clone());
@@ -277,7 +325,9 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
                 let reason = match (miner_port, miner_host) {
                     (Some(p_desc), true) => format!("{} + host asociado a pool de minería", p_desc),
                     (Some(p_desc), false) => p_desc.to_string(),
-                    (None, true) => "Host resuelto coincide con dominio de pool de minería".to_string(),
+                    (None, true) => {
+                        "Host resuelto coincide con dominio de pool de minería".to_string()
+                    }
                     (None, false) => unreachable!(),
                 };
                 alerts.push(NidsAlert {
@@ -293,7 +343,7 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
             }
         }
 
-        // C) Puertos IRC / Telnet sospechosos de bots
+        // D) Puertos IRC / Telnet sospechosos de bots
         if matches!(port_num, 23 | 6660..=6669) {
             matched_ips.insert(conn.remote_ip.clone());
             let key = format!("botport:{}:{}", conn.remote_ip, conn.remote_port);
@@ -305,13 +355,16 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
                     remote_port: conn.remote_port.clone(),
                     resolved_host: conn.resolved_host.clone(),
                     severity: "MEDIA".to_string(),
-                    reason: format!("Conexión por puerto {} habitual en bots IRC o sesiones sin cifrar", port_num),
+                    reason: format!(
+                        "Conexión por puerto {} habitual en bots IRC o sesiones sin cifrar",
+                        port_num
+                    ),
                     blockable_ip: Some(conn.remote_ip.clone()),
                 });
             }
         }
 
-        // D) Múltiples puertos simultáneos hacia la misma IP externa
+        // E) Múltiples puertos simultáneos hacia la misma IP externa
         if let Some(ports) = ports_per_ip.get(&conn.remote_ip) {
             if ports.len() >= 4 {
                 matched_ips.insert(conn.remote_ip.clone());

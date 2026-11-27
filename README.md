@@ -1,23 +1,26 @@
+# Rorschach NIDS
 
-# Rorschach
+Sistema de Detección de Intrusos en Red (NIDS) de código abierto (**GPLv3**) escrito en **Rust** con interfaz gráfica en **Slint**, enfocado en el monitoreo continuo de conexiones salientes, detección de minería oculta (cryptominers), actividad de bots/C2 y descubrimiento de dispositivos en la red local (LAN).
 
-**Rorschach** es una herramienta de escritorio **libre, gratuita y de código abierto (GPLv3)** escrita en **Rust** con interfaz en **Slint**, enfocada en el monitoreo de red local (LAN), detección de conexiones externas/NIDS y verificación de archivos mediante hashes SHA256.
+## Características principales
 
-## Características actuales
+* **Monitor NIDS en tiempo real:** Análisis periódico automático (cada 10 segundos) y bajo demanda de conexiones externas activas, con resolución PTR inversa, historial local de alertas y notificación dedicada ante detecciones de minería.
+* **Detección anti-minería y bots:** Evaluación de puertos Stratum/minería habituales, nombres de host asociados a pools o infraestructura C2, comportamientos multi-puerto anómalos y procesos locales conocidos de minería.
+* **Inventario LAN y acciones de firewall:** Descubrimiento de equipos en la subred local y bloqueo/desbloqueo de IPs desde la interfaz.
+* **Inteligencia de amenazas mediante feeds públicos gratuitos:** Sincronización de indicadores en caché local sin requerir claves de API de pago.
 
-* **Estado y Red (LAN):** Inventario de dispositivos conectados (IP, MAC, hostname y clasificación), detección de dispositivos nuevos y control de bloqueo/desbloqueo vía firewall.
-* **Actualizaciones e Inteligencia de Amenazas:** Descarga y caché local de feeds públicos y gratuitos de amenazas con seguimiento de progreso y velocidad de descarga en vivo.
-* **Conexiones Activas y NIDS:** Listado de conexiones TCP externas con resolución DNS inversa (PTR), evaluación pasiva contra indicadores locales y detección de señales anómalas (puertos sensibles o múltiples puertos hacia un mismo destino).
-* **Verificador SHA256 (Modo avanzado):** Cálculo local del hash SHA256 sin subir archivos privados y cruce contra caché local y bases de consulta de hashes.
+## Feeds de inteligencia de amenazas
 
-## Estructura del workspace
+La sincronización de feeds utiliza listas públicas y gratuitas de la comunidad:
 
-* `crates/rorschach-core`: Lógica principal, escaneo de red, motor NIDS, verificación SHA256 y sincronización de feeds.
-* `crates/rorschach-gui`: Interfaz gráfica de escritorio construida con Slint.
+* **Blocklist.de:** Listas de IPs reportadas por ataques activos y bots/IRC-bots.
+* **SSLBL (`abuse.ch`):** Lista de direcciones IP asociadas a servidores C2 y certificados maliciosos.
+* **Feodo Tracker (`abuse.ch`):** Lista de servidores C2 de botnets.
+* **URLhaus (`abuse.ch`):** Indicadores activos vinculados a distribución de malware y botnets.
 
-## Compilación y ejecución
+## Ejecución en desarrollo
 
-Requisitos: **Rust** (`cargo` y `rustc`) instalados.
+Desde la raíz del workspace:
 
-```bash
+```powershell
 cargo run -p rorschach-gui

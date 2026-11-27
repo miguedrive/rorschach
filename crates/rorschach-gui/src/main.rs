@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 slint::include_modules!();
@@ -22,6 +22,8 @@ struct NidsCyclePayload {
     summary_text: String,
     history: Vec<NidsAlert>,
     scan_stamp: String,
+    miner_alert_active: bool,
+    miner_banner_text: String,
 }
 
 struct SyncTick {
@@ -172,7 +174,40 @@ where
     rt.block_on(future)
 }
 
-fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
+fn send_miner_system_notification(title: &str, body: &str) {
+    let safe_title = title.replace('\'', " ");
+    let safe_body = body.replace('\'', " ");
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        {
+            let script = format!(
+                "$t = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+                 $t.GetElementsByTagName('text')[0].AppendChild($t.CreateTextNode('{0}')) | Out-Null; \
+                 $t.GetElementsByTagName('text')[1].AppendChild($t.CreateTextNode('{1}')) | Out-Null; \
+                 $n = [Windows.UI.Notifications.ToastNotification]::new($t); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Rorschach NIDS').Show($n);",
+                safe_title, safe_body
+            );
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .output();
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("notify-send")
+                .args(["-u", "critical", &safe_title, &safe_body])
+                .output();
+        }
+    });
+}
+
+fn launch_nids_scan_cycle(
+    ui: &MainWindow,
+    scan_in_flight: &Arc<AtomicBool>,
+    notified_miners: &Arc<Mutex<HashSet<String>>>,
+) {
     if scan_in_flight
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -181,6 +216,7 @@ fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
     }
 
     let flag_clone = Arc::clone(scan_in_flight);
+    let notified_clone = Arc::clone(notified_miners);
     let ui_after = ui.as_weak();
 
     std::thread::spawn(move || {
@@ -191,6 +227,38 @@ fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
         for alert in &nids_eval.alerts {
             if let Some(ref bip) = alert.blockable_ip {
                 flagged_ips.insert(bip.clone());
+            }
+        }
+
+        let miner_alerts: Vec<&NidsAlert> = nids_eval
+            .alerts
+            .iter()
+            .filter(|a| a.category.starts_with("MINERÍA"))
+            .collect();
+
+        let miner_alert_active = !miner_alerts.is_empty();
+        let miner_banner_text = if miner_alert_active {
+            let m0 = miner_alerts[0];
+            format!(
+                "¡MINERO DETECTADO! [{}] {} ({}) — {}",
+                m0.category, m0.remote_ip, m0.remote_port, m0.reason
+            )
+        } else {
+            String::new()
+        };
+
+        if miner_alert_active {
+            if let Ok(mut seen) = notified_clone.lock() {
+                for m in &miner_alerts {
+                    let key = format!("{}:{}:{}", m.category, m.remote_ip, m.remote_port);
+                    if seen.insert(key) {
+                        let detail = format!(
+                            "[{}] {}:{} — {}",
+                            m.category, m.remote_ip, m.remote_port, m.reason
+                        );
+                        send_miner_system_notification("Rorschach NIDS: Posible Minero", &detail);
+                    }
+                }
             }
         }
 
@@ -224,6 +292,8 @@ fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
             summary_text,
             history,
             scan_stamp: format!("Último ciclo UTC: {:02}:{:02}:{:02}", h, m, s),
+            miner_alert_active,
+            miner_banner_text,
         };
 
         flag_clone.store(false, Ordering::SeqCst);
@@ -236,6 +306,8 @@ fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
                 u.set_connections(to_ui_connections(&payload.conns, &payload.flagged_ips));
                 u.set_nids_history(to_ui_nids_alerts(&payload.history));
                 u.set_last_scan_label(payload.scan_stamp.into());
+                u.set_miner_alert_active(payload.miner_alert_active);
+                u.set_miner_banner_text(payload.miner_banner_text.into());
             }
         });
     });
@@ -254,18 +326,20 @@ fn main() -> anyhow::Result<()> {
     ui.set_devices(to_ui_devices(&initial_devices));
 
     let scan_in_flight = Arc::new(AtomicBool::new(false));
+    let notified_miners = Arc::new(Mutex::new(HashSet::<String>::new()));
 
     // Primer análisis NIDS inmediato al abrir
-    launch_nids_scan_cycle(&ui, &scan_in_flight);
+    launch_nids_scan_cycle(&ui, &scan_in_flight, &notified_miners);
 
     // Vigilancia continua automática cada 10 segundos
     let monitor_timer = Timer::default();
     let ui_timer_weak = ui.as_weak();
     let flag_timer = Arc::clone(&scan_in_flight);
+    let notified_timer = Arc::clone(&notified_miners);
     monitor_timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
         if let Some(u) = ui_timer_weak.upgrade() {
             if u.get_shield_enabled() && u.get_auto_monitor_enabled() {
-                launch_nids_scan_cycle(&u, &flag_timer);
+                launch_nids_scan_cycle(&u, &flag_timer, &notified_timer);
             }
         }
     });
@@ -273,9 +347,10 @@ fn main() -> anyhow::Result<()> {
     // Botón manual de análisis NIDS
     let ui_weak = ui.as_weak();
     let flag_manual = Arc::clone(&scan_in_flight);
+    let notified_manual = Arc::clone(&notified_miners);
     ui.on_refresh_nids(move || {
         if let Some(u) = ui_weak.upgrade() {
-            launch_nids_scan_cycle(&u, &flag_manual);
+            launch_nids_scan_cycle(&u, &flag_manual, &notified_manual);
         }
     });
 
@@ -438,11 +513,11 @@ fn main() -> anyhow::Result<()> {
             let model = ui.get_connections();
             if let Some(mut conn) = model.row_data(index as usize) {
                 match toggle_device_block(&conn.remote_ip, conn.blocked) {
-                    Ok(new_state) => {
-                        conn.blocked = new_state;
+                    Ok(new_blocked_state) => {
+                        conn.blocked = new_blocked_state;
                         model.set_row_data(index as usize, conn.clone());
                         ui.set_feedback_is_error(false);
-                        let msg = if new_state {
+                        let msg = if new_blocked_state {
                             format!("IP remota {} bloqueada en el firewall.", conn.remote_ip)
                         } else {
                             format!("IP remota {} desbloqueada.", conn.remote_ip)
