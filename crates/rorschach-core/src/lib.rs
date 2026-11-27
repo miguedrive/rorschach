@@ -10,9 +10,13 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-pub mod updater;
 pub mod nids;
-pub use nids::{evaluate_connections_nids, load_local_threat_indicators, NidsAlert, NidsEvaluation};
+pub use nids::{
+    clear_nids_alerts_history, evaluate_connections_nids, load_local_threat_indicators,
+    load_nids_alerts_history, NidsAlert, NidsEvaluation,
+};
+
+pub mod updater;
 pub use updater::{
     cached_indicators_count, check_github_release, sync_free_threat_feed,
     sync_free_threat_feed_with_progress,
@@ -35,6 +39,23 @@ pub struct FileScanReport {
     pub size_bytes: u64,
     pub status: String,
     pub is_threat: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveConnection {
+    pub local_addr: String,
+    pub remote_ip: String,
+    pub remote_port: String,
+    pub resolved_host: String,
+    pub state: String,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FolderScanSummary {
+    pub files_scanned: usize,
+    pub threats_found: Vec<String>,
+    pub skipped_files: usize,
 }
 
 #[derive(Deserialize)]
@@ -180,7 +201,10 @@ fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
         std::thread::spawn(move || {
             let mut handles = Vec::new();
             for host in 1u8..=254u8 {
-                let ip = format!("{}.{}.{}.{}", subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host);
+                let ip = format!(
+                    "{}.{}.{}.{}",
+                    subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host
+                );
                 handles.push(std::thread::spawn(move || {
                     let _ = Command::new("ping")
                         .args(["-n", "1", "-w", "150", &ip])
@@ -197,7 +221,10 @@ fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
     {
         std::thread::spawn(move || {
             for host in 1u8..=254u8 {
-                let ip = format!("{}.{}.{}.{}", subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host);
+                let ip = format!(
+                    "{}.{}.{}.{}",
+                    subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host
+                );
                 let _ = Command::new("ping")
                     .args(["-c", "1", "-W", "1", &ip])
                     .output();
@@ -206,7 +233,6 @@ fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
     }
 }
 
-/// Descubre los dispositivos activos en la red local leyendo la interfaz activa y la tabla ARP
 pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
     let active_iface = find_active_interface();
     let mut self_ip_str = String::new();
@@ -268,7 +294,9 @@ pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
                                 let is_gw = ip == gateway_ip;
                                 let hostname = resolve_device_hostname(&ip, is_gw, false);
                                 devices.push(NetworkDevice {
-                                    device_type: guess_device_label(&ip, &mac, &hostname, is_gw, false),
+                                    device_type: guess_device_label(
+                                        &ip, &mac, &hostname, is_gw, false,
+                                    ),
                                     ip,
                                     mac,
                                     hostname,
@@ -296,7 +324,10 @@ pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
                     }
 
                     let mac = parts[1].replace('-', ":").to_uppercase();
-                    if is_valid_mac(&mac) && !mac.starts_with("01:00:5E") && !mac.starts_with("FF:FF:FF") {
+                    if is_valid_mac(&mac)
+                        && !mac.starts_with("01:00:5E")
+                        && !mac.starts_with("FF:FF:FF")
+                    {
                         let is_gw = ip == gateway_ip;
                         let hostname = resolve_device_hostname(&ip, is_gw, false);
                         devices.push(NetworkDevice {
@@ -381,10 +412,10 @@ pub fn compute_file_sha256(path: &Path) -> Result<(String, u64)> {
     }
 
     let size_bytes = metadata.len();
-    let max_bytes = 250 * 1024 * 1024;
+    let max_bytes = 150 * 1024 * 1024;
     if size_bytes > max_bytes {
         return Err(anyhow!(
-            "Archivo demasiado grande ({} MB). Límite actual: 250 MB.",
+            "Archivo demasiado grande ({} MB). Límite actual: 150 MB.",
             size_bytes / (1024 * 1024)
         ));
     }
@@ -417,7 +448,10 @@ pub async fn check_hash_threat_intel(path_str: &str) -> Result<FileScanReport> {
     let (sha256, size_bytes) = compute_file_sha256(path)?;
 
     let local_indicators = load_local_threat_indicators();
-    if local_indicators.iter().any(|ind| ind == &sha256.to_lowercase()) {
+    if local_indicators
+        .iter()
+        .any(|ind| ind == &sha256.to_lowercase())
+    {
         return Ok(FileScanReport {
             file_name,
             sha256,
@@ -426,6 +460,7 @@ pub async fn check_hash_threat_intel(path_str: &str) -> Result<FileScanReport> {
             is_threat: true,
         });
     }
+
     let client = reqwest::Client::builder()
         .user_agent("Rorschach-Shield/0.1")
         .timeout(std::time::Duration::from_secs(10))
@@ -465,41 +500,11 @@ pub async fn check_hash_threat_intel(path_str: &str) -> Result<FileScanReport> {
             file_name,
             sha256,
             size_bytes,
-            status: "Sin coincidencias en base gratuita (Hash limpio / desconocido)".to_string(),
+            status: "Sin coincidencias en caché local ni MalwareBazaar (Hash limpio / desconocido)"
+                .to_string(),
             is_threat: false,
         })
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct ActiveConnection {
-    pub local_addr: String,
-    pub remote_ip: String,
-    pub remote_port: String,
-    pub resolved_host: String,
-    pub state: String,
-    pub blocked: bool,
-}
-
-fn resolve_remote_host(ip_str: &str) -> String {
-    let Ok(ip) = ip_str.parse::<IpAddr>() else {
-        return "IP inválida".to_string();
-    };
-
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let resolved = dns_lookup::lookup_addr(&ip).ok();
-        let _ = tx.send(resolved);
-    });
-
-    if let Ok(Some(name)) = rx.recv_timeout(Duration::from_millis(150)) {
-        let trimmed = name.trim().to_string();
-        if !trimmed.is_empty() && trimmed != ip_str {
-            return trimmed;
-        }
-    }
-
-    "Sin registro PTR inverso".to_string()
 }
 
 fn is_private_or_loopback_ip(ip_str: &str) -> bool {
@@ -510,9 +515,29 @@ fn is_private_or_loopback_ip(ip_str: &str) -> bool {
     }
 }
 
-/// Lista conexiones TCP activas o establecidas del equipo de forma segura
+fn resolve_remote_host_fast(ip_str: &str) -> String {
+    let Ok(ip) = ip_str.parse::<IpAddr>() else {
+        return "IP inválida".to_string();
+    };
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let resolved = dns_lookup::lookup_addr(&ip).ok();
+        let _ = tx.send(resolved);
+    });
+
+    if let Ok(Some(name)) = rx.recv_timeout(Duration::from_millis(80)) {
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() && trimmed != ip_str {
+            return trimmed;
+        }
+    }
+
+    "Sin registro PTR inverso".to_string()
+}
+
 pub fn list_active_connections() -> Vec<ActiveConnection> {
-    let mut conns = Vec::new();
+    let mut raw_entries: Vec<(String, String, String, String)> = Vec::new();
     let mut seen = HashSet::new();
 
     #[cfg(target_os = "windows")]
@@ -521,7 +546,6 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
             let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                // Formato típico: TCP  192.168.1.11:51234  142.250.190.78:443  ESTABLISHED  1234
                 if parts.len() >= 4 && parts[0].eq_ignore_ascii_case("TCP") {
                     let local = parts[1];
                     let remote = parts[2];
@@ -534,14 +558,12 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
                         {
                             let key = format!("{}:{}", clean_ip, rport);
                             if seen.insert(key) {
-                                conns.push(ActiveConnection {
-    local_addr: local.to_string(),
-    remote_ip: clean_ip.to_string(),
-    remote_port: rport.to_string(),
-    resolved_host: resolve_remote_host(clean_ip),
-    state: state.to_string(),
-    blocked: false,
-});
+                                raw_entries.push((
+                                    local.to_string(),
+                                    clean_ip.to_string(),
+                                    rport.to_string(),
+                                    state.to_string(),
+                                ));
                             }
                         }
                     }
@@ -567,13 +589,12 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
                         {
                             let key = format!("{}:{}", clean_ip, rport);
                             if seen.insert(key) {
-                                conns.push(ActiveConnection {
-                                    local_addr: local.to_string(),
-                                    remote_ip: clean_ip.to_string(),
-                                    remote_port: rport.to_string(),
-                                    state: state.to_string(),
-                                    blocked: false,
-                                });
+                                raw_entries.push((
+                                    local.to_string(),
+                                    clean_ip.to_string(),
+                                    rport.to_string(),
+                                    state.to_string(),
+                                ));
                             }
                         }
                     }
@@ -582,5 +603,102 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
         }
     }
 
-    conns
+    let unique_ips: Vec<String> = {
+        let mut ips_set = HashSet::new();
+        for (_, rip, _, _) in &raw_entries {
+            ips_set.insert(rip.clone());
+        }
+        ips_set.into_iter().collect()
+    };
+
+    let (tx, rx) = mpsc::channel();
+    for ip in unique_ips {
+        let tx_clone = tx.clone();
+        std::thread::spawn(move || {
+            let host = resolve_remote_host_fast(&ip);
+            let _ = tx_clone.send((ip, host));
+        });
+    }
+    drop(tx);
+
+    let mut host_map = std::collections::HashMap::new();
+    for (ip, host) in rx {
+        host_map.insert(ip, host);
+    }
+
+    raw_entries
+        .into_iter()
+        .map(|(local_addr, remote_ip, remote_port, state)| {
+            let resolved_host = host_map
+                .remove(&remote_ip)
+                .unwrap_or_else(|| "Sin registro PTR inverso".to_string());
+            ActiveConnection {
+                local_addr,
+                remote_ip,
+                remote_port,
+                resolved_host,
+                state,
+                blocked: false,
+            }
+        })
+        .collect()
+}
+
+/// Escanea una carpeta localmente calculando SHA256 y comparando contra la caché de amenazas
+pub fn scan_directory_local(dir_str: &str) -> Result<FolderScanSummary> {
+    let clean_path = dir_str.trim().trim_matches('"');
+    let root = Path::new(clean_path);
+    if !root.exists() || !root.is_dir() {
+        return Err(anyhow!("La ruta indicada no es una carpeta válida."));
+    }
+
+    let indicators: HashSet<String> = load_local_threat_indicators().into_iter().collect();
+    let mut stack = vec![root.to_path_buf()];
+    let mut files_scanned = 0usize;
+    let mut skipped_files = 0usize;
+    let mut threats_found = Vec::new();
+    let max_files_limit = 500usize;
+
+    while let Some(current_dir) = stack.pop() {
+        if files_scanned >= max_files_limit {
+            break;
+        }
+
+        let Ok(entries) = std::fs::read_dir(&current_dir) else {
+            skipped_files += 1;
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            if files_scanned >= max_files_limit {
+                break;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.is_file() {
+                match compute_file_sha256(&path) {
+                    Ok((sha256, _)) => {
+                        files_scanned += 1;
+                        if indicators.contains(&sha256.to_lowercase()) {
+                            threats_found.push(format!(
+                                "{} (SHA256: {}...)",
+                                path.display(),
+                                &sha256[..12]
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        skipped_files += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(FolderScanSummary {
+        files_scanned,
+        threats_found,
+        skipped_files,
+    })
 }

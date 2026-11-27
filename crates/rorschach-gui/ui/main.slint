@@ -20,6 +20,14 @@ export struct UiConnection {
     threat-match: bool,
 }
 
+export struct UiNidsHistoryItem {
+    timestamp: string,
+    remote-ip: string,
+    remote-port: string,
+    severity: string,
+    reason: string,
+}
+
 component RorschachMark inherits Rectangle {
     in property <image> emblem-image;
     width: 42px;
@@ -81,8 +89,7 @@ export component MainWindow inherits Window {
     min-width: 940px;
     min-height: 620px;
     background: #12171f;
-    in-out property <int> nids-alerts-count: 0;
-    in-out property <string> nids-summary-text: "NIDS pasivo listo • Sin alertas activas en las conexiones actuales.";
+
     in-out property <image> window-icon;
     in-out property <int> current-tab: 0;
     in-out property <bool> shield-enabled: true;
@@ -91,10 +98,12 @@ export component MainWindow inherits Window {
     in-out property <bool> feedback-is-error: false;
     in-out property <[UiDevice]> devices: [];
     in-out property <[UiConnection]> connections: [];
+    in-out property <[UiNidsHistoryItem]> nids-history: [];
 
-    // Verificador SHA256
+    // Verificador SHA256 y Carpeta
     in-out property <string> file-path-input: "";
-    in-out property <string> scan-result-text: "Ingresá la ruta de un archivo para verificar su hash SHA256 de forma local.";
+    in-out property <string> folder-path-input: "";
+    in-out property <string> scan-result-text: "Ingresá la ruta de un archivo o carpeta para verificar localmente por SHA256.";
     in-out property <bool> scan-result-threat: false;
     in-out property <bool> scanning-file: false;
 
@@ -105,12 +114,18 @@ export component MainWindow inherits Window {
     in-out property <float> download-progress: 0.0;
     in-out property <string> download-speed-text: "";
 
+    // NIDS
+    in-out property <int> nids-alerts-count: 0;
+    in-out property <string> nids-summary-text: "NIDS pasivo listo • Sin alertas activas en las conexiones actuales.";
+
     callback refresh-network();
     callback toggle-block(int);
     callback scan-file(string);
+    callback scan-folder(string);
     callback sync-updates();
     callback refresh-connections();
     callback block-remote-ip(int);
+    callback clear-nids-history();
 
     HorizontalBox {
         spacing: 0px;
@@ -422,20 +437,20 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 3. PESTAÑA 1: VERIFICADOR SHA256 (MODO AVANZADO)
+            // 3. PESTAÑA 1: VERIFICADOR SHA256 Y CARPETAS (MODO AVANZADO)
             if current-tab == 1 && advanced-mode: VerticalBox {
                 vertical-stretch: 1;
                 spacing: 16px;
 
                 Text {
-                    text: "Verificador de archivos por hash SHA256";
+                    text: "Verificador de archivos y carpetas por hash SHA256";
                     font-size: 18px;
                     font-weight: 700;
                     color: #f0f6fc;
                 }
 
                 Text {
-                    text: "Calculamos el hash SHA256 localmente en tu equipo sin subir archivos privados. Solo consultamos el hash contra bases gratuitas de amenazas.";
+                    text: "Calculamos el hash SHA256 localmente sin subir archivos privados. Contrastamos contra caché local y bases gratuitas.";
                     font-size: 12px;
                     color: #8b949e;
                     wrap: word-wrap;
@@ -444,13 +459,26 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     spacing: 12px;
                     LineEdit {
-                        placeholder-text: "Ruta del archivo a verificar...";
+                        placeholder-text: "Ruta de archivo a verificar...";
                         text <=> root.file-path-input;
                     }
                     Button {
-                        text: root.scanning-file ? "Analizando..." : "Analizar";
+                        text: root.scanning-file ? "Analizando..." : "Analizar Archivo";
                         enabled: !root.scanning-file;
                         clicked => { root.scan-file(root.file-path-input); }
+                    }
+                }
+
+                HorizontalBox {
+                    spacing: 12px;
+                    LineEdit {
+                        placeholder-text: "Ruta de carpeta a escanear (hasta 500 archivos, máx 150 MB c/u)...";
+                        text <=> root.folder-path-input;
+                    }
+                    Button {
+                        text: root.scanning-file ? "Escaneando..." : "Escanear Carpeta";
+                        enabled: !root.scanning-file;
+                        clicked => { root.scan-folder(root.folder-path-input); }
                     }
                 }
 
@@ -568,7 +596,7 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 5. PESTAÑA 3: CONEXIONES ACTIVAS (MODO AVANZADO)
+            // 5. PESTAÑA 3: CONEXIONES ACTIVAS + NIDS (MODO AVANZADO)
             if current-tab == 3 && advanced-mode: VerticalBox {
                 vertical-stretch: 1;
                 spacing: 12px;
@@ -577,31 +605,31 @@ export component MainWindow inherits Window {
                     alignment: space-between;
                     Text {
                         text: "Conexiones Externas Activas (" + root.connections.length + ")";
-
                         font-size: 17px;
                         font-weight: 700;
                         color: #f0f6fc;
                     }
-                    Rectangle {
-    border-radius: 6px;
-    background: root.nids-alerts-count > 0 ? #2a1418 : #161c26;
-
-    HorizontalBox {
-        padding-left: 12px;
-        padding-right: 12px;
-        alignment: space-between;
-
-        Text {
-            text: root.nids-summary-text;
-            font-size: 12px;
-            color: root.nids-alerts-count > 0 ? #f85149 : #8b949e;
-            wrap: word-wrap;
-        }
-    }
-}
                     Button {
                         text: "Actualizar Conexiones";
                         clicked => { root.refresh-connections(); }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: 6px;
+                    background: root.nids-alerts-count > 0 ? #2a1418 : #161c26;
+
+                    HorizontalBox {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: space-between;
+
+                        Text {
+                            text: root.nids-summary-text;
+                            font-size: 12px;
+                            color: root.nids-alerts-count > 0 ? #f85149 : #8b949e;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 
@@ -646,9 +674,9 @@ export component MainWindow inherits Window {
                         spacing: 0px;
 
                         Rectangle {
-                                 height: 54px;
-                                 background: (conn.blocked || conn.threat-match) ? #241518 : transparent;
-                                 border-radius: 6px;
+                            height: 54px;
+                            background: (conn.blocked || conn.threat-match) ? #241518 : transparent;
+                            border-radius: 6px;
 
                             HorizontalBox {
                                 padding-left: 12px;
@@ -664,7 +692,8 @@ export component MainWindow inherits Window {
                                         text: conn.remote-ip + ":" + conn.remote-port;
                                         font-size: 13px;
                                         font-weight: 700;
-                                        color: (conn.blocked || conn.threat-match) ? #f85149 : #f0f6fc;                                    }
+                                        color: (conn.blocked || conn.threat-match) ? #f85149 : #f0f6fc;
+                                    }
 
                                     Text {
                                         text: conn.resolved-host;
@@ -697,6 +726,47 @@ export component MainWindow inherits Window {
                         Rectangle {
                             height: 1px;
                             background: #19202b;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                HorizontalBox {
+                    alignment: space-between;
+                    Text {
+                        text: "Historial de Alertas NIDS (" + root.nids-history.length + ")";
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Limpiar Historial";
+                        clicked => { root.clear-nids-history(); }
+                    }
+                }
+
+                ListView {
+                    height: 120px;
+                    for item in root.nids-history: HorizontalBox {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            text: "[" + item.severity + "] " + item.remote-ip + ":" + item.remote-port;
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #f85149;
+                        }
+                        Text {
+                            text: item.reason;
+                            font-size: 11px;
+                            color: #9aa5b4;
+                            horizontal-stretch: 1;
                         }
                     }
                 }
