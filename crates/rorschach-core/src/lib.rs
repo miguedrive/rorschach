@@ -8,8 +8,9 @@ use std::time::Duration;
 
 pub mod nids;
 pub use nids::{
-    clear_nids_alerts_history, evaluate_network_nids, load_local_threat_indicators,
-    load_nids_alerts_history, NidsAlert, NidsEvaluation,
+    allowlist_file_path, append_nids_alerts_history, clear_nids_alerts_history,
+    evaluate_network_nids, is_connection_allowlisted, load_allowlist_entries,
+    load_local_threat_indicators, load_nids_alerts_history, NidsAlert, NidsEvaluation,
 };
 
 pub mod updater;

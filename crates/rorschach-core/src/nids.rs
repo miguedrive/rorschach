@@ -1,6 +1,7 @@
 use crate::ActiveConnection;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -108,6 +109,77 @@ fn nids_history_file_path() -> PathBuf {
     let mut base = std::env::temp_dir();
     base.push("rorschach_nids_history.json");
     base
+}
+
+pub fn allowlist_file_path() -> PathBuf {
+    let mut base = std::env::temp_dir();
+    base.push("rorschach_allowlist.txt");
+    base
+}
+
+fn ensure_allowlist_file_exists(path: &PathBuf) {
+    if !path.exists() {
+        let template = "# Lista blanca local de Rorschach NIDS (una entrada por línea)\n\
+                        # Podés poner IPs exactas (ej: 192.168.1.50), subredes CIDR IPv4 (ej: 10.0.0.0/24)\n\
+                        # o fragmentos de dominio/host (ej: mi-servicio.local)\n";
+        let _ = std::fs::write(path, template);
+    }
+}
+
+pub fn load_allowlist_entries() -> Vec<String> {
+    let path = allowlist_file_path();
+    ensure_allowlist_file_exists(&path);
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+fn ip_matches_cidr_v4(ip_str: &str, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = ip_str.parse::<Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(net) = net_str.trim().parse::<Ipv4Addr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
+    }
+    let mask: u32 = if prefix == 0 {
+        0
+    } else {
+        !0u32 << (32 - prefix)
+    };
+    (u32::from(ip) & mask) == (u32::from(net) & mask)
+}
+
+pub fn is_connection_allowlisted(ip: &str, resolved_host: &str, allowlist: &[String]) -> bool {
+    let ip_lower = ip.trim().to_lowercase();
+    let host_lower = resolved_host.trim().to_lowercase();
+    let has_ptr = !host_lower.starts_with("sin registro");
+
+    for entry in allowlist {
+        if entry == &ip_lower {
+            return true;
+        }
+        if entry.contains('/') && ip_matches_cidr_v4(&ip_lower, entry) {
+            return true;
+        }
+        if has_ptr && entry.len() >= 3 && host_lower.contains(entry) {
+            return true;
+        }
+    }
+    false
 }
 
 fn current_unix_timestamp_str() -> String {
@@ -246,6 +318,7 @@ fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
 /// Evalúa conexiones externas contra feeds de botnets/atacantes, pools de minería y anomalías
 pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation {
     let indicators = load_local_threat_indicators();
+    let allowlist = load_allowlist_entries();
     let mut alerts = Vec::new();
     let mut matched_ips = HashSet::new();
     let mut seen_keys = HashSet::new();
@@ -255,6 +328,9 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
 
     let mut ports_per_ip: HashMap<String, HashSet<String>> = HashMap::new();
     for conn in connections {
+        if is_connection_allowlisted(&conn.remote_ip, &conn.resolved_host, &allowlist) {
+            continue;
+        }
         ports_per_ip
             .entry(conn.remote_ip.clone())
             .or_default()
@@ -262,6 +338,10 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
     }
 
     for conn in connections {
+        if is_connection_allowlisted(&conn.remote_ip, &conn.resolved_host, &allowlist) {
+            continue;
+        }
+
         let ip_lower = conn.remote_ip.to_lowercase();
         let host_lower = conn.resolved_host.to_lowercase();
         let port_num = conn.remote_port.parse::<u16>().unwrap_or(0);

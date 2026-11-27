@@ -1,9 +1,9 @@
 use image::{ImageBuffer, Rgba};
 use rorschach_core::{
-    cached_indicators_count, clear_nids_alerts_history, evaluate_network_nids,
-    list_active_connections, load_nids_alerts_history, scan_local_network,
-    sync_free_threat_feed_with_progress, sync_known_devices, toggle_device_block,
-    ActiveConnection, NetworkDevice, NidsAlert,
+    allowlist_file_path, cached_indicators_count, clear_nids_alerts_history,
+    evaluate_network_nids, list_active_connections, load_allowlist_entries,
+    load_nids_alerts_history, scan_local_network, sync_free_threat_feed_with_progress,
+    sync_known_devices, toggle_device_block, ActiveConnection, NetworkDevice, NidsAlert,
 };
 use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashSet;
@@ -16,7 +16,7 @@ use std::time::Duration;
 slint::include_modules!();
 
 struct NidsCyclePayload {
-    conns: Vec<ActiveConnection>,
+    all_conns: Vec<ActiveConnection>,
     flagged_ips: HashSet<String>,
     alerts: Vec<NidsAlert>,
     summary_text: String,
@@ -129,12 +129,22 @@ fn to_ui_devices(list: &[NetworkDevice]) -> ModelRc<UiDevice> {
     ModelRc::from(Rc::new(VecModel::from(ui_list)))
 }
 
-fn to_ui_connections(
+fn build_filtered_connections(
     list: &[ActiveConnection],
     flagged_ips: &HashSet<String>,
+    filter_mode: i32,
 ) -> ModelRc<UiConnection> {
     let ui_list: Vec<UiConnection> = list
         .iter()
+        .filter(|c| {
+            let has_threat = flagged_ips.contains(&c.remote_ip);
+            match filter_mode {
+                1 => c.state.eq_ignore_ascii_case("ESTABLISHED"),
+                2 => c.state.eq_ignore_ascii_case("TIME_WAIT"),
+                3 => has_threat || c.blocked,
+                _ => true,
+            }
+        })
         .map(|c| UiConnection {
             local_addr: c.local_addr.clone().into(),
             remote_ip: c.remote_ip.clone().into(),
@@ -174,7 +184,7 @@ where
     rt.block_on(future)
 }
 
-fn send_miner_system_notification(title: &str, body: &str) {
+fn send_system_notification(title: &str, body: &str) {
     let safe_title = title.replace('\'', " ");
     let safe_body = body.replace('\'', " ");
 
@@ -206,7 +216,9 @@ fn send_miner_system_notification(title: &str, body: &str) {
 fn launch_nids_scan_cycle(
     ui: &MainWindow,
     scan_in_flight: &Arc<AtomicBool>,
-    notified_miners: &Arc<Mutex<HashSet<String>>>,
+    notified_items: &Arc<Mutex<HashSet<String>>>,
+    latest_conns: &Arc<Mutex<Vec<ActiveConnection>>>,
+    latest_flagged: &Arc<Mutex<HashSet<String>>>,
 ) {
     if scan_in_flight
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -216,12 +228,14 @@ fn launch_nids_scan_cycle(
     }
 
     let flag_clone = Arc::clone(scan_in_flight);
-    let notified_clone = Arc::clone(notified_miners);
+    let notified_clone = Arc::clone(notified_items);
+    let conns_store = Arc::clone(latest_conns);
+    let flagged_store = Arc::clone(latest_flagged);
     let ui_after = ui.as_weak();
 
     std::thread::spawn(move || {
-        let conns = list_active_connections();
-        let nids_eval = evaluate_network_nids(&conns);
+        let all_conns = list_active_connections();
+        let nids_eval = evaluate_network_nids(&all_conns);
 
         let mut flagged_ips = nids_eval.matched_ips;
         for alert in &nids_eval.alerts {
@@ -247,16 +261,23 @@ fn launch_nids_scan_cycle(
             String::new()
         };
 
-        if miner_alert_active {
-            if let Ok(mut seen) = notified_clone.lock() {
-                for m in &miner_alerts {
-                    let key = format!("{}:{}:{}", m.category, m.remote_ip, m.remote_port);
+        if let Ok(mut seen) = notified_clone.lock() {
+            for alert in &nids_eval.alerts {
+                let is_critical =
+                    alert.category.starts_with("MINERÍA") || alert.category.starts_with("BOT");
+                if is_critical {
+                    let key = format!("{}:{}:{}", alert.category, alert.remote_ip, alert.remote_port);
                     if seen.insert(key) {
+                        let title = if alert.category.starts_with("MINERÍA") {
+                            "Rorschach NIDS: Posible Minero"
+                        } else {
+                            "Rorschach NIDS: Botnet / Amenaza"
+                        };
                         let detail = format!(
                             "[{}] {}:{} — {}",
-                            m.category, m.remote_ip, m.remote_port, m.reason
+                            alert.category, alert.remote_ip, alert.remote_port, alert.reason
                         );
-                        send_miner_system_notification("Rorschach NIDS: Posible Minero", &detail);
+                        send_system_notification(title, &detail);
                     }
                 }
             }
@@ -266,7 +287,7 @@ fn launch_nids_scan_cycle(
         let summary_text = if alerts_count == 0 {
             format!(
                 "NIDS activo • {} conexiones externas analizadas sin indicios de bots, ataques ni minería.",
-                conns.len()
+                all_conns.len()
             )
         } else {
             let first = &nids_eval.alerts[0];
@@ -285,8 +306,15 @@ fn launch_nids_scan_cycle(
         let m = (secs % 3600) / 60;
         let s = secs % 60;
 
+        if let Ok(mut guard) = conns_store.lock() {
+            *guard = all_conns.clone();
+        }
+        if let Ok(mut guard) = flagged_store.lock() {
+            *guard = flagged_ips.clone();
+        }
+
         let payload = NidsCyclePayload {
-            conns,
+            all_conns,
             flagged_ips,
             alerts: nids_eval.alerts,
             summary_text,
@@ -300,10 +328,15 @@ fn launch_nids_scan_cycle(
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(u) = ui_after.upgrade() {
+                let filter_mode = u.get_connection_filter();
                 u.set_nids_alerts_count(payload.alerts.len() as i32);
                 u.set_nids_summary_text(payload.summary_text.into());
                 u.set_active_alerts(to_ui_nids_alerts(&payload.alerts));
-                u.set_connections(to_ui_connections(&payload.conns, &payload.flagged_ips));
+                u.set_connections(build_filtered_connections(
+                    &payload.all_conns,
+                    &payload.flagged_ips,
+                    filter_mode,
+                ));
                 u.set_nids_history(to_ui_nids_alerts(&payload.history));
                 u.set_last_scan_label(payload.scan_stamp.into());
                 u.set_miner_alert_active(payload.miner_alert_active);
@@ -321,40 +354,79 @@ fn main() -> anyhow::Result<()> {
     ui.set_threat_indicators_count(cached_count as i32);
     ui.set_nids_history(to_ui_nids_alerts(&load_nids_alerts_history()));
 
+    let allow_entries = load_allowlist_entries();
+    let allow_path = allowlist_file_path();
+    ui.set_allowlist_count(allow_entries.len() as i32);
+    ui.set_allowlist_path_text(allow_path.display().to_string().into());
+
     let initial_devices = scan_local_network().unwrap_or_default();
     let _ = sync_known_devices(&initial_devices);
     ui.set_devices(to_ui_devices(&initial_devices));
 
     let scan_in_flight = Arc::new(AtomicBool::new(false));
-    let notified_miners = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let notified_items = Arc::new(Mutex::new(HashSet::<String>::new()));
+    let latest_conns = Arc::new(Mutex::new(Vec::<ActiveConnection>::new()));
+    let latest_flagged = Arc::new(Mutex::new(HashSet::<String>::new()));
 
-    // Primer análisis NIDS inmediato al abrir
-    launch_nids_scan_cycle(&ui, &scan_in_flight, &notified_miners);
+    launch_nids_scan_cycle(
+        &ui,
+        &scan_in_flight,
+        &notified_items,
+        &latest_conns,
+        &latest_flagged,
+    );
 
-    // Vigilancia continua automática cada 10 segundos
     let monitor_timer = Timer::default();
     let ui_timer_weak = ui.as_weak();
     let flag_timer = Arc::clone(&scan_in_flight);
-    let notified_timer = Arc::clone(&notified_miners);
+    let notified_timer = Arc::clone(&notified_items);
+    let conns_timer = Arc::clone(&latest_conns);
+    let flagged_timer = Arc::clone(&latest_flagged);
     monitor_timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
         if let Some(u) = ui_timer_weak.upgrade() {
             if u.get_shield_enabled() && u.get_auto_monitor_enabled() {
-                launch_nids_scan_cycle(&u, &flag_timer, &notified_timer);
+                launch_nids_scan_cycle(
+                    &u,
+                    &flag_timer,
+                    &notified_timer,
+                    &conns_timer,
+                    &flagged_timer,
+                );
             }
         }
     });
 
-    // Botón manual de análisis NIDS
     let ui_weak = ui.as_weak();
     let flag_manual = Arc::clone(&scan_in_flight);
-    let notified_manual = Arc::clone(&notified_miners);
+    let notified_manual = Arc::clone(&notified_items);
+    let conns_manual = Arc::clone(&latest_conns);
+    let flagged_manual = Arc::clone(&latest_flagged);
     ui.on_refresh_nids(move || {
         if let Some(u) = ui_weak.upgrade() {
-            launch_nids_scan_cycle(&u, &flag_manual, &notified_manual);
+            let entries = load_allowlist_entries();
+            u.set_allowlist_count(entries.len() as i32);
+            launch_nids_scan_cycle(
+                &u,
+                &flag_manual,
+                &notified_manual,
+                &conns_manual,
+                &flagged_manual,
+            );
         }
     });
 
-    // Escaneo de Red Local (LAN)
+    let ui_weak = ui.as_weak();
+    let conns_filter = Arc::clone(&latest_conns);
+    let flagged_filter = Arc::clone(&latest_flagged);
+    ui.on_set_connection_filter(move |mode| {
+        if let Some(u) = ui_weak.upgrade() {
+            u.set_connection_filter(mode);
+            let conns = conns_filter.lock().map(|g| g.clone()).unwrap_or_default();
+            let flagged = flagged_filter.lock().map(|g| g.clone()).unwrap_or_default();
+            u.set_connections(build_filtered_connections(&conns, &flagged, mode));
+        }
+    });
+
     let ui_weak = ui.as_weak();
     ui.on_refresh_network(move || {
         if let Some(ui) = ui_weak.upgrade() {
@@ -382,7 +454,6 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Bloquear / Desbloquear dispositivo LAN
     let ui_weak = ui.as_weak();
     ui.on_toggle_block(move |index| {
         if let Some(ui) = ui_weak.upgrade() {
@@ -409,14 +480,13 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Sincronizar feeds públicos de atacantes, bots y malware con progreso en vivo
     let ui_weak = ui.as_weak();
     ui.on_sync_updates(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_updating_feeds(true);
             ui.set_download_progress(0.05);
             ui.set_download_speed_text("0.0 KB/s".into());
-            ui.set_update_status_text("Conectando a feeds comunitarios gratuitos...".into());
+            ui.set_update_status_text("Conectando a feeds de amenazas...".into());
 
             let (tx_tick, rx_tick) = mpsc::channel::<SyncTick>();
             let (tx_done, rx_done) = mpsc::channel::<SyncFinish>();
@@ -506,7 +576,6 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Bloquear / Desbloquear IP remota desde Monitor NIDS
     let ui_weak = ui.as_weak();
     ui.on_block_remote_ip(move |index| {
         if let Some(ui) = ui_weak.upgrade() {
@@ -533,7 +602,6 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Limpiar bitácora NIDS
     let ui_weak = ui.as_weak();
     ui.on_clear_nids_history(move || {
         if let Some(ui) = ui_weak.upgrade() {

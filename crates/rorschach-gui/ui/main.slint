@@ -32,7 +32,7 @@ export struct UiNidsAlertItem {
 component VectorIcon inherits Rectangle {
     in property <string> path-data;
     in property <color> icon-color: #8b949e;
-    in property <length> icon-size: 16px;
+    in property <length> icon-size: 20px;
 
     width: root.icon-size;
     height: root.icon-size;
@@ -120,7 +120,7 @@ component SideNavTab inherits Rectangle {
         }
 
         Rectangle {
-            width: 18px;
+            width: 24px;
             height: 24px;
             background: transparent;
             VectorIcon {
@@ -128,7 +128,7 @@ component SideNavTab inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 path-data: root.icon-path;
                 icon-color: active ? #3fb950 : #8b949e;
-                icon-size: 17px;
+                icon-size: 20px;
             }
         }
 
@@ -143,6 +143,35 @@ component SideNavTab inherits Rectangle {
     }
 }
 
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: selected ? #3fb950 : #232c3b;
+    background: selected ? #162820 : #141a23;
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalBox {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            font-size: 11px;
+            font-weight: selected ? 700 : 500;
+            color: selected ? #3fb950 : #9aa5b4;
+            vertical-alignment: center;
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "Rorschach NIDS";
     icon: root.window-icon;
@@ -152,6 +181,7 @@ export component MainWindow inherits Window {
 
     in-out property <image> window-icon;
     in-out property <int> current-tab: 0;
+    in-out property <int> connection-filter: 0; // 0: Todas, 1: ESTABLISHED, 2: TIME_WAIT, 3: Con Alerta
     in-out property <bool> shield-enabled: true;
     in-out property <bool> auto-monitor-enabled: true;
     in-out property <string> feedback-message: "NIDS activo • Analizando conexiones, bots y minería en segundo plano";
@@ -162,8 +192,10 @@ export component MainWindow inherits Window {
     in-out property <[UiNidsAlertItem]> active-alerts: [];
     in-out property <[UiNidsAlertItem]> nids-history: [];
 
-    // Inteligencia de amenazas
+    // Inteligencia de amenazas y lista blanca
     in-out property <int> threat-indicators-count: 0;
+    in-out property <int> allowlist-count: 0;
+    in-out property <string> allowlist-path-text: "";
     in-out property <string> update-status-text: "Listo para sincronizar feeds de inteligencia de amenazas.";
     in-out property <bool> updating-feeds: false;
     in-out property <float> download-progress: 0.0;
@@ -189,6 +221,7 @@ export component MainWindow inherits Window {
     callback refresh-nids();
     callback block-remote-ip(int);
     callback clear-nids-history();
+    callback set-connection-filter(int);
 
     HorizontalBox {
         spacing: 0px;
@@ -395,15 +428,15 @@ export component MainWindow inherits Window {
                         spacing: 10px;
 
                         Rectangle {
-                            width: 20px;
-                            height: 22px;
+                            width: 24px;
+                            height: 24px;
                             background: transparent;
                             VectorIcon {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-alert;
                                 icon-color: #ff6b6b;
-                                icon-size: 18px;
+                                icon-size: 20px;
                             }
                         }
 
@@ -435,15 +468,15 @@ export component MainWindow inherits Window {
                         alignment: start;
 
                         Rectangle {
-                            width: 18px;
-                            height: 22px;
+                            width: 24px;
+                            height: 24px;
                             background: transparent;
                             VectorIcon {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-shield;
                                 icon-color: root.nids-alerts-count > 0 ? #f85149 : #3fb950;
-                                icon-size: 16px;
+                                icon-size: 20px;
                             }
                         }
 
@@ -462,18 +495,18 @@ export component MainWindow inherits Window {
                 if root.active-alerts.length > 0: VerticalBox {
                     spacing: 6px;
                     HorizontalBox {
-                        spacing: 8px;
+                        spacing: 10px;
                         alignment: start;
                         Rectangle {
-                            width: 18px;
-                            height: 22px;
+                            width: 24px;
+                            height: 24px;
                             background: transparent;
                             VectorIcon {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-alert;
                                 icon-color: #f85149;
-                                icon-size: 16px;
+                                icon-size: 20px;
                             }
                         }
                         Text {
@@ -514,14 +547,16 @@ export component MainWindow inherits Window {
                     }
                 }
 
+                // Encabezado + filtros rápidos de conexiones
                 HorizontalBox {
                     spacing: 12px;
                     alignment: space-between;
+
                     HorizontalBox {
                         spacing: 10px;
                         alignment: start;
                         Rectangle {
-                            width: 18px;
+                            width: 24px;
                             height: 24px;
                             background: transparent;
                             VectorIcon {
@@ -529,7 +564,7 @@ export component MainWindow inherits Window {
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-pulse;
                                 icon-color: #8b949e;
-                                icon-size: 17px;
+                                icon-size: 20px;
                             }
                         }
                         Text {
@@ -538,14 +573,33 @@ export component MainWindow inherits Window {
                             font-weight: 700;
                             color: #f0f6fc;
                             vertical-alignment: center;
-                            horizontal-stretch: 1;
                         }
                     }
-                    Text {
-                        text: root.threat-indicators-count + " indicadores en caché • Anti-minería y bots";
-                        font-size: 11px;
-                        color: #6e7887;
-                        vertical-alignment: center;
+
+                    HorizontalBox {
+                        spacing: 6px;
+                        alignment: end;
+
+                        FilterChip {
+                            label: "Todas";
+                            selected: root.connection-filter == 0;
+                            clicked => { root.set-connection-filter(0); }
+                        }
+                        FilterChip {
+                            label: "ESTABLISHED";
+                            selected: root.connection-filter == 1;
+                            clicked => { root.set-connection-filter(1); }
+                        }
+                        FilterChip {
+                            label: "TIME_WAIT";
+                            selected: root.connection-filter == 2;
+                            clicked => { root.set-connection-filter(2); }
+                        }
+                        FilterChip {
+                            label: "Con Alerta";
+                            selected: root.connection-filter == 3;
+                            clicked => { root.set-connection-filter(3); }
+                        }
                     }
                 }
 
@@ -677,15 +731,15 @@ export component MainWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
                         Rectangle {
-                            width: 18px;
-                            height: 22px;
+                            width: 24px;
+                            height: 24px;
                             background: transparent;
                             VectorIcon {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-history;
                                 icon-color: #8b949e;
-                                icon-size: 16px;
+                                icon-size: 20px;
                             }
                         }
                         Text {
@@ -753,7 +807,7 @@ export component MainWindow inherits Window {
                         spacing: 10px;
                         alignment: start;
                         Rectangle {
-                            width: 18px;
+                            width: 24px;
                             height: 24px;
                             background: transparent;
                             VectorIcon {
@@ -761,7 +815,7 @@ export component MainWindow inherits Window {
                                 y: (parent.height - self.height) / 2;
                                 path-data: root.svg-lan;
                                 icon-color: #8b949e;
-                                icon-size: 17px;
+                                icon-size: 20px;
                             }
                         }
                         Text {
@@ -903,7 +957,7 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     alignment: start;
                     Rectangle {
-                        width: 20px;
+                        width: 24px;
                         height: 24px;
                         background: transparent;
                         VectorIcon {
@@ -911,7 +965,7 @@ export component MainWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             path-data: root.svg-shield;
                             icon-color: #8b949e;
-                            icon-size: 18px;
+                            icon-size: 20px;
                         }
                     }
                     Text {
@@ -942,7 +996,7 @@ export component MainWindow inherits Window {
                     }
 
                     Text {
-                        text: "Indicadores activos en caché: " + root.threat-indicators-count;
+                        text: "Indicadores en caché: " + root.threat-indicators-count + "  •  Allowlist: " + root.allowlist-count;
                         font-size: 13px;
                         font-weight: 600;
                         color: #3fb950;
@@ -993,12 +1047,19 @@ export component MainWindow inherits Window {
                     border-color: #1e2633;
                     background: #141a23;
 
-                    HorizontalBox {
+                    VerticalBox {
                         padding: 14px;
+                        spacing: 6px;
                         Text {
                             text: root.update-status-text;
                             font-size: 12px;
                             color: #c9d1d9;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Archivo de lista blanca (allowlist): " + root.allowlist-path-text;
+                            font-size: 11px;
+                            color: #8b949e;
                             wrap: word-wrap;
                         }
                     }
