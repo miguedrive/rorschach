@@ -1,4 +1,4 @@
-import { Button, Switch, LineEdit, VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
+import { Button, Switch, VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
 
 export struct UiDevice {
     ip: string,
@@ -20,8 +20,9 @@ export struct UiConnection {
     threat-match: bool,
 }
 
-export struct UiNidsHistoryItem {
+export struct UiNidsAlertItem {
     timestamp: string,
+    category: string,
     remote-ip: string,
     remote-port: string,
     severity: string,
@@ -47,16 +48,13 @@ component RorschachMark inherits Rectangle {
 component SideNavTab inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
-    in property <bool> locked: false;
     callback clicked();
 
     height: 44px;
     border-radius: 6px;
     background: active ? #1b2430 : transparent;
-    opacity: locked ? 0.4 : 1.0;
 
     TouchArea {
-        enabled: !root.locked;
         clicked => { root.clicked(); }
     }
 
@@ -84,46 +82,40 @@ component SideNavTab inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: "Rorschach";
+    title: "Rorschach NIDS";
     icon: root.window-icon;
-    min-width: 940px;
-    min-height: 620px;
+    min-width: 960px;
+    min-height: 640px;
     background: #12171f;
 
     in-out property <image> window-icon;
     in-out property <int> current-tab: 0;
     in-out property <bool> shield-enabled: true;
-    in-out property <bool> advanced-mode: false;
-    in-out property <string> feedback-message: "Escudo activo • Red local monitoreada sin invasión";
+    in-out property <bool> auto-monitor-enabled: true;
+    in-out property <string> feedback-message: "NIDS activo • Analizando conexiones, bots y minería en segundo plano";
     in-out property <bool> feedback-is-error: false;
+
     in-out property <[UiDevice]> devices: [];
     in-out property <[UiConnection]> connections: [];
-    in-out property <[UiNidsHistoryItem]> nids-history: [];
+    in-out property <[UiNidsAlertItem]> active-alerts: [];
+    in-out property <[UiNidsAlertItem]> nids-history: [];
 
-    // Verificador SHA256 y Carpeta
-    in-out property <string> file-path-input: "";
-    in-out property <string> folder-path-input: "";
-    in-out property <string> scan-result-text: "Ingresá la ruta de un archivo o carpeta para verificar localmente por SHA256.";
-    in-out property <bool> scan-result-threat: false;
-    in-out property <bool> scanning-file: false;
-
-    // Actualizaciones
+    // Inteligencia de amenazas
     in-out property <int> threat-indicators-count: 0;
-    in-out property <string> update-status-text: "Firmas locales listas para sincronizar con feeds gratuitos de amenazas.";
+    in-out property <string> update-status-text: "Listo para sincronizar listas gratuitas de atacantes, bots y malware.";
     in-out property <bool> updating-feeds: false;
     in-out property <float> download-progress: 0.0;
     in-out property <string> download-speed-text: "";
 
-    // NIDS
+    // Resumen NIDS
     in-out property <int> nids-alerts-count: 0;
-    in-out property <string> nids-summary-text: "NIDS pasivo listo • Sin alertas activas en las conexiones actuales.";
+    in-out property <string> nids-summary-text: "NIDS en tiempo real • Sin actividad de bots, ataques ni minería detectada.";
+    in-out property <string> last-scan-label: "Esperando primer ciclo...";
 
     callback refresh-network();
     callback toggle-block(int);
-    callback scan-file(string);
-    callback scan-folder(string);
     callback sync-updates();
-    callback refresh-connections();
+    callback refresh-nids();
     callback block-remote-ip(int);
     callback clear-nids-history();
 
@@ -133,7 +125,7 @@ export component MainWindow inherits Window {
 
         // ==================== RAIL LATERAL ====================
         Rectangle {
-            width: 215px;
+            width: 220px;
             background: #0c1016;
 
             VerticalBox {
@@ -156,9 +148,9 @@ export component MainWindow inherits Window {
                             color: #f0f6fc;
                         }
                         Text {
-                            text: "GPLv3 • v0.1";
+                            text: "NIDS Libre • GPLv3";
                             font-size: 11px;
-                            color: #6e7887;
+                            color: #3fb950;
                         }
                     }
                 }
@@ -167,40 +159,24 @@ export component MainWindow inherits Window {
                     spacing: 4px;
 
                     SideNavTab {
-                        label: "Estado y Red";
+                        label: "Monitor NIDS y Tráfico";
                         active: root.current-tab == 0;
-                        locked: false;
-                        clicked => { root.current-tab = 0; }
+                        clicked => {
+                            root.current-tab = 0;
+                            root.refresh-nids();
+                        }
                     }
 
                     SideNavTab {
-                        label: "Actualizaciones";
+                        label: "Red Local (LAN)";
+                        active: root.current-tab == 1;
+                        clicked => { root.current-tab = 1; }
+                    }
+
+                    SideNavTab {
+                        label: "Feeds de Amenazas";
                         active: root.current-tab == 2;
-                        locked: false;
                         clicked => { root.current-tab = 2; }
-                    }
-
-                    SideNavTab {
-                        label: "Verificador SHA256";
-                        active: root.current-tab == 1 && root.advanced-mode;
-                        locked: !root.advanced-mode;
-                        clicked => {
-                            if root.advanced-mode {
-                                root.current-tab = 1;
-                            }
-                        }
-                    }
-
-                    SideNavTab {
-                        label: "Conexiones Activas";
-                        active: root.current-tab == 3 && root.advanced-mode;
-                        locked: !root.advanced-mode;
-                        clicked => {
-                            if root.advanced-mode {
-                                root.current-tab = 3;
-                                root.refresh-connections();
-                            }
-                        }
                     }
                 }
 
@@ -209,28 +185,28 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalBox {
-                    spacing: 6px;
+                    spacing: 8px;
                     Rectangle {
                         height: 1px;
                         background: #1c232e;
                     }
                     HorizontalBox {
-                        padding-top: 8px;
+                        padding-top: 6px;
                         alignment: space-between;
                         Text {
-                            text: "Modo avanzado";
+                            text: "Vigilancia continua";
                             font-size: 12px;
                             color: #9aa5b4;
                             vertical-alignment: center;
                         }
                         Switch {
-                            checked <=> root.advanced-mode;
-                            toggled => {
-                                if !root.advanced-mode && (root.current-tab == 1 || root.current-tab == 3) {
-                                    root.current-tab = 0;
-                                }
-                            }
+                            checked <=> root.auto-monitor-enabled;
                         }
+                    }
+                    Text {
+                        text: root.last-scan-label;
+                        font-size: 10px;
+                        color: #6e7887;
                     }
                 }
             }
@@ -244,17 +220,17 @@ export component MainWindow inherits Window {
         // ==================== LIENZO PRINCIPAL ====================
         VerticalBox {
             horizontal-stretch: 1;
-            padding-top: 26px;
-            padding-bottom: 24px;
-            padding-left: 32px;
-            padding-right: 32px;
-            spacing: 22px;
+            padding-top: 24px;
+            padding-bottom: 22px;
+            padding-left: 30px;
+            padding-right: 30px;
+            spacing: 20px;
 
-            // 1. Banda superior de estado
+            // Banda superior de estado global
             Rectangle {
                 height: 76px;
                 border-radius: 8px;
-                background: shield-enabled ? #16221d : #191d24;
+                background: root.nids-alerts-count > 0 ? #2a1418 : (shield-enabled ? #16221d : #191d24);
 
                 HorizontalBox {
                     padding-left: 20px;
@@ -269,14 +245,16 @@ export component MainWindow inherits Window {
                             width: 12px;
                             height: 12px;
                             border-radius: 6px;
-                            background: shield-enabled ? #3fb950 : #6e7681;
+                            background: root.nids-alerts-count > 0 ? #f85149 : (shield-enabled ? #3fb950 : #6e7681);
                         }
 
                         VerticalBox {
                             spacing: 2px;
                             alignment: center;
                             Text {
-                                text: shield-enabled ? "Tu red y equipo están protegidos" : "Protección en pausa";
+                                text: root.nids-alerts-count > 0
+                                    ? "Alerta NIDS: Actividad sospechosa detectada (" + root.nids-alerts-count + ")"
+                                    : (shield-enabled ? "Escudo NIDS activo y vigilando la red" : "Escudo en pausa");
                                 font-size: 16px;
                                 font-weight: 700;
                                 color: #f0f6fc;
@@ -284,18 +262,18 @@ export component MainWindow inherits Window {
                             Text {
                                 text: root.feedback-message;
                                 font-size: 12px;
-                                color: root.feedback-is-error ? #f85149 : #8b949e;
+                                color: (root.feedback-is-error || root.nids-alerts-count > 0) ? #f85149 : #8b949e;
                             }
                         }
                     }
 
                     HorizontalBox {
-                        spacing: 14px;
+                        spacing: 12px;
                         alignment: center;
 
                         Button {
-                            text: "Escanear Red";
-                            clicked => { root.refresh-network(); }
+                            text: "Analizar Ahora";
+                            clicked => { root.refresh-nids(); }
                         }
 
                         Switch {
@@ -305,24 +283,236 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 2. PESTAÑA 0: ESTADO Y RED
+            // ==================== PESTAÑA 0: MONITOR NIDS Y TRÁFICO ====================
             if current-tab == 0: VerticalBox {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                Rectangle {
+                    border-radius: 6px;
+                    background: root.nids-alerts-count > 0 ? #2a1418 : #161c26;
+
+                    HorizontalBox {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: space-between;
+
+                        Text {
+                            text: root.nids-summary-text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: root.nids-alerts-count > 0 ? #f85149 : #c9d1d9;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.active-alerts.length > 0: VerticalBox {
+                    spacing: 6px;
+                    Text {
+                        text: "Alertas Activas en Este Ciclo (" + root.active-alerts.length + ")";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #f85149;
+                    }
+                    ListView {
+                        height: 110px;
+                        for al in root.active-alerts: Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: #241518;
+                            HorizontalBox {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Text {
+                                    text: "[" + al.category + " • " + al.severity + "] " + al.remote-ip + ":" + al.remote-port;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: #f85149;
+                                }
+                                Text {
+                                    text: al.reason;
+                                    font-size: 11px;
+                                    color: #f0f6fc;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalBox {
+                    alignment: space-between;
+                    Text {
+                        text: "Conexiones Externas Analizadas (" + root.connections.length + ")";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                    }
+                    Text {
+                        text: "Contrastando contra " + root.threat-indicators-count + " indicadores públicos + heurística anti-minería/bots";
+                        font-size: 11px;
+                        color: #6e7887;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalBox {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: "DESTINO / HOST RESUELTO";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 3;
+                    }
+                    Text {
+                        text: "ESTADO";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "FIREWALL";
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        color: #6e7887;
+                        horizontal-alignment: right;
+                        width: 110px;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for conn[idx] in root.connections: VerticalBox {
+                        spacing: 0px;
+
+                        Rectangle {
+                            height: 52px;
+                            background: (conn.blocked || conn.threat-match) ? #241518 : transparent;
+                            border-radius: 6px;
+
+                            HorizontalBox {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+
+                                VerticalBox {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    horizontal-stretch: 3;
+
+                                    Text {
+                                        text: conn.remote-ip + ":" + conn.remote-port;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        color: (conn.blocked || conn.threat-match) ? #f85149 : #f0f6fc;
+                                    }
+
+                                    Text {
+                                        text: conn.resolved-host;
+                                        font-size: 11px;
+                                        color: conn.threat-match ? #f85149 : #58a6ff;
+                                    }
+                                }
+
+                                Text {
+                                    text: conn.state;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: #8b949e;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+
+                                HorizontalBox {
+                                    width: 110px;
+                                    alignment: end;
+
+                                    Button {
+                                        text: conn.blocked ? "Bloqueada" : "Bloquear IP";
+                                        clicked => { root.block-remote-ip(idx); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #19202b;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #1e2633;
+                }
+
+                HorizontalBox {
+                    alignment: space-between;
+                    Text {
+                        text: "Bitácora Histórica NIDS (" + root.nids-history.length + ")";
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Limpiar Bitácora";
+                        clicked => { root.clear-nids-history(); }
+                    }
+                }
+
+                ListView {
+                    height: 105px;
+                    for item in root.nids-history: HorizontalBox {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 10px;
+                        Text {
+                            text: "[" + item.category + "] " + item.remote-ip + ":" + item.remote-port;
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: #f85149;
+                        }
+                        Text {
+                            text: item.reason;
+                            font-size: 11px;
+                            color: #9aa5b4;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+
+            // ==================== PESTAÑA 1: RED LOCAL (LAN) ====================
+            if current-tab == 1: VerticalBox {
                 vertical-stretch: 1;
                 spacing: 12px;
 
                 HorizontalBox {
                     alignment: space-between;
                     Text {
-                        text: "Dispositivos conectados (" + root.devices.length + ")";
+                        text: "Dispositivos en la Red Local (" + root.devices.length + ")";
                         font-size: 17px;
                         font-weight: 700;
                         color: #f0f6fc;
                     }
-                    Text {
-                        text: "Gateway y equipo local protegidos por seguridad";
-                        font-size: 12px;
-                        color: #6e7887;
-                        vertical-alignment: center;
+                    Button {
+                        text: "Escanear LAN";
+                        clicked => { root.refresh-network(); }
                     }
                 }
 
@@ -437,87 +627,20 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // 3. PESTAÑA 1: VERIFICADOR SHA256 Y CARPETAS (MODO AVANZADO)
-            if current-tab == 1 && advanced-mode: VerticalBox {
-                vertical-stretch: 1;
-                spacing: 16px;
-
-                Text {
-                    text: "Verificador de archivos y carpetas por hash SHA256";
-                    font-size: 18px;
-                    font-weight: 700;
-                    color: #f0f6fc;
-                }
-
-                Text {
-                    text: "Calculamos el hash SHA256 localmente sin subir archivos privados. Contrastamos contra caché local y bases gratuitas.";
-                    font-size: 12px;
-                    color: #8b949e;
-                    wrap: word-wrap;
-                }
-
-                HorizontalBox {
-                    spacing: 12px;
-                    LineEdit {
-                        placeholder-text: "Ruta de archivo a verificar...";
-                        text <=> root.file-path-input;
-                    }
-                    Button {
-                        text: root.scanning-file ? "Analizando..." : "Analizar Archivo";
-                        enabled: !root.scanning-file;
-                        clicked => { root.scan-file(root.file-path-input); }
-                    }
-                }
-
-                HorizontalBox {
-                    spacing: 12px;
-                    LineEdit {
-                        placeholder-text: "Ruta de carpeta a escanear (hasta 500 archivos, máx 150 MB c/u)...";
-                        text <=> root.folder-path-input;
-                    }
-                    Button {
-                        text: root.scanning-file ? "Escaneando..." : "Escanear Carpeta";
-                        enabled: !root.scanning-file;
-                        clicked => { root.scan-folder(root.folder-path-input); }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                Rectangle {
-                    border-radius: 8px;
-                    background: root.scan-result-threat ? #261519 : #161c26;
-
-                    Text {
-                        text: root.scan-result-text;
-                        font-size: 12px;
-                        color: root.scan-result-threat ? #f85149 : #c9d1d9;
-                        wrap: word-wrap;
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
-                }
-            }
-
-            // 4. PESTAÑA 2: ACTUALIZACIONES E INTELIGENCIA DE AMENAZAS
+            // ==================== PESTAÑA 2: FEEDS DE AMENAZAS ====================
             if current-tab == 2: VerticalBox {
                 vertical-stretch: 1;
                 spacing: 16px;
 
                 Text {
-                    text: "Actualizaciones e Inteligencia de Amenazas";
+                    text: "Inteligencia de Amenazas (APIs y Feeds Libres)";
                     font-size: 18px;
                     font-weight: 700;
                     color: #f0f6fc;
                 }
 
                 Text {
-                    text: "Sincronizá listas públicas y gratuitas de indicadores de amenazas para mantener tu caché local al día sin enviar datos personales.";
+                    text: "Descargá listas comunitarias y gratuitas (Blocklist.de atacantes/bots + URLhaus abuse.ch) para que el NIDS contraste cada conexión saliente en tiempo real.";
                     font-size: 12px;
                     color: #8b949e;
                     wrap: word-wrap;
@@ -528,13 +651,13 @@ export component MainWindow inherits Window {
                     alignment: start;
 
                     Button {
-                        text: root.updating-feeds ? "Sincronizando..." : "Actualizar Base de Amenazas";
+                        text: root.updating-feeds ? "Sincronizando..." : "Sincronizar Feeds Públicos";
                         enabled: !root.updating-feeds;
                         clicked => { root.sync-updates(); }
                     }
 
                     Text {
-                        text: "Indicadores en caché: " + root.threat-indicators-count;
+                        text: "Indicadores activos en caché: " + root.threat-indicators-count;
                         font-size: 13px;
                         font-weight: 600;
                         color: #3fb950;
@@ -548,7 +671,7 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         alignment: space-between;
                         Text {
-                            text: root.updating-feeds ? "Sincronizando feed..." : "Estado de sincronización";
+                            text: root.updating-feeds ? "Descargando inteligencia..." : "Estado de descarga";
                             font-size: 11px;
                             color: #8b949e;
                         }
@@ -593,182 +716,6 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     vertical-stretch: 1;
-                }
-            }
-
-            // 5. PESTAÑA 3: CONEXIONES ACTIVAS + NIDS (MODO AVANZADO)
-            if current-tab == 3 && advanced-mode: VerticalBox {
-                vertical-stretch: 1;
-                spacing: 12px;
-
-                HorizontalBox {
-                    alignment: space-between;
-                    Text {
-                        text: "Conexiones Externas Activas (" + root.connections.length + ")";
-                        font-size: 17px;
-                        font-weight: 700;
-                        color: #f0f6fc;
-                    }
-                    Button {
-                        text: "Actualizar Conexiones";
-                        clicked => { root.refresh-connections(); }
-                    }
-                }
-
-                Rectangle {
-                    border-radius: 6px;
-                    background: root.nids-alerts-count > 0 ? #2a1418 : #161c26;
-
-                    HorizontalBox {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: space-between;
-
-                        Text {
-                            text: root.nids-summary-text;
-                            font-size: 12px;
-                            color: root.nids-alerts-count > 0 ? #f85149 : #8b949e;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                HorizontalBox {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    Text {
-                        text: "DESTINO / HOST RESUELTO";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 1px;
-                        color: #6e7887;
-                        horizontal-stretch: 3;
-                    }
-                    Text {
-                        text: "ESTADO";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 1px;
-                        color: #6e7887;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: "FIREWALL";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 1px;
-                        color: #6e7887;
-                        horizontal-alignment: right;
-                        width: 110px;
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                ListView {
-                    vertical-stretch: 1;
-                    for conn[idx] in root.connections: VerticalBox {
-                        spacing: 0px;
-
-                        Rectangle {
-                            height: 54px;
-                            background: (conn.blocked || conn.threat-match) ? #241518 : transparent;
-                            border-radius: 6px;
-
-                            HorizontalBox {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                alignment: space-between;
-
-                                VerticalBox {
-                                    spacing: 2px;
-                                    alignment: center;
-                                    horizontal-stretch: 3;
-
-                                    Text {
-                                        text: conn.remote-ip + ":" + conn.remote-port;
-                                        font-size: 13px;
-                                        font-weight: 700;
-                                        color: (conn.blocked || conn.threat-match) ? #f85149 : #f0f6fc;
-                                    }
-
-                                    Text {
-                                        text: conn.resolved-host;
-                                        font-size: 11px;
-                                        color: #58a6ff;
-                                    }
-                                }
-
-                                Text {
-                                    text: conn.state;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: #8b949e;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-
-                                HorizontalBox {
-                                    width: 110px;
-                                    alignment: end;
-
-                                    Button {
-                                        text: conn.blocked ? "Bloqueada" : "Bloquear IP";
-                                        clicked => { root.block-remote-ip(idx); }
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            height: 1px;
-                            background: #19202b;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                HorizontalBox {
-                    alignment: space-between;
-                    Text {
-                        text: "Historial de Alertas NIDS (" + root.nids-history.length + ")";
-                        font-size: 14px;
-                        font-weight: 700;
-                        color: #f0f6fc;
-                        vertical-alignment: center;
-                    }
-                    Button {
-                        text: "Limpiar Historial";
-                        clicked => { root.clear-nids-history(); }
-                    }
-                }
-
-                ListView {
-                    height: 120px;
-                    for item in root.nids-history: HorizontalBox {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 10px;
-                        Text {
-                            text: "[" + item.severity + "] " + item.remote-ip + ":" + item.remote-port;
-                            font-size: 11px;
-                            font-weight: 700;
-                            color: #f85149;
-                        }
-                        Text {
-                            text: item.reason;
-                            font-size: 11px;
-                            color: #9aa5b4;
-                            horizontal-stretch: 1;
-                        }
-                    }
                 }
             }
         }

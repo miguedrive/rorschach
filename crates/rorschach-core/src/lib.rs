@@ -1,18 +1,14 @@
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
 pub mod nids;
 pub use nids::{
-    clear_nids_alerts_history, evaluate_connections_nids, load_local_threat_indicators,
+    clear_nids_alerts_history, evaluate_network_nids, load_local_threat_indicators,
     load_nids_alerts_history, NidsAlert, NidsEvaluation,
 };
 
@@ -33,15 +29,6 @@ pub struct NetworkDevice {
 }
 
 #[derive(Debug, Clone)]
-pub struct FileScanReport {
-    pub file_name: String,
-    pub sha256: String,
-    pub size_bytes: u64,
-    pub status: String,
-    pub is_threat: bool,
-}
-
-#[derive(Debug, Clone)]
 pub struct ActiveConnection {
     pub local_addr: String,
     pub remote_ip: String,
@@ -49,25 +36,6 @@ pub struct ActiveConnection {
     pub resolved_host: String,
     pub state: String,
     pub blocked: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct FolderScanSummary {
-    pub files_scanned: usize,
-    pub threats_found: Vec<String>,
-    pub skipped_files: usize,
-}
-
-#[derive(Deserialize)]
-struct MalwareBazaarResponse {
-    query_status: String,
-    data: Option<Vec<MalwareBazaarEntry>>,
-}
-
-#[derive(Deserialize)]
-struct MalwareBazaarEntry {
-    signature: Option<String>,
-    file_type: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -405,108 +373,6 @@ pub fn sync_known_devices(devices: &[NetworkDevice]) -> Result<Vec<String>> {
     Ok(newly_seen)
 }
 
-pub fn compute_file_sha256(path: &Path) -> Result<(String, u64)> {
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_file() {
-        return Err(anyhow!("La ruta seleccionada no es un archivo regular."));
-    }
-
-    let size_bytes = metadata.len();
-    let max_bytes = 150 * 1024 * 1024;
-    if size_bytes > max_bytes {
-        return Err(anyhow!(
-            "Archivo demasiado grande ({} MB). Límite actual: 150 MB.",
-            size_bytes / (1024 * 1024)
-        ));
-    }
-
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-
-    loop {
-        let read_count = file.read(&mut buffer)?;
-        if read_count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read_count]);
-    }
-
-    let hash_hex = format!("{:x}", hasher.finalize());
-    Ok((hash_hex, size_bytes))
-}
-
-pub async fn check_hash_threat_intel(path_str: &str) -> Result<FileScanReport> {
-    let clean_path = path_str.trim().trim_matches('"');
-    let path = Path::new(clean_path);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("archivo")
-        .to_string();
-
-    let (sha256, size_bytes) = compute_file_sha256(path)?;
-
-    let local_indicators = load_local_threat_indicators();
-    if local_indicators
-        .iter()
-        .any(|ind| ind == &sha256.to_lowercase())
-    {
-        return Ok(FileScanReport {
-            file_name,
-            sha256,
-            size_bytes,
-            status: "AMENAZA DETECTADA en caché local de inteligencia de amenazas".to_string(),
-            is_threat: true,
-        });
-    }
-
-    let client = reqwest::Client::builder()
-        .user_agent("Rorschach-Shield/0.1")
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-
-    let params = [("query", "get_info"), ("hash", sha256.as_str())];
-    let resp = client
-        .post("https://mb-api.abuse.ch/api/v1/")
-        .form(&params)
-        .send()
-        .await?;
-
-    let parsed: MalwareBazaarResponse = resp.json().await?;
-
-    if parsed.query_status == "ok" {
-        let detail = parsed
-            .data
-            .and_then(|mut v| v.pop())
-            .map(|entry| {
-                let sig = entry
-                    .signature
-                    .unwrap_or_else(|| "Amenaza conocida".to_string());
-                let ftype = entry.file_type.unwrap_or_else(|| "binario".to_string());
-                format!("AMENAZA DETECTADA: {} ({})", sig, ftype)
-            })
-            .unwrap_or_else(|| "AMENAZA DETECTADA en MalwareBazaar".to_string());
-
-        Ok(FileScanReport {
-            file_name,
-            sha256,
-            size_bytes,
-            status: detail,
-            is_threat: true,
-        })
-    } else {
-        Ok(FileScanReport {
-            file_name,
-            sha256,
-            size_bytes,
-            status: "Sin coincidencias en caché local ni MalwareBazaar (Hash limpio / desconocido)"
-                .to_string(),
-            is_threat: false,
-        })
-    }
-}
-
 fn is_private_or_loopback_ip(ip_str: &str) -> bool {
     if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
         ip.is_loopback() || ip.is_private() || ip.is_unspecified()
@@ -642,63 +508,4 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
             }
         })
         .collect()
-}
-
-/// Escanea una carpeta localmente calculando SHA256 y comparando contra la caché de amenazas
-pub fn scan_directory_local(dir_str: &str) -> Result<FolderScanSummary> {
-    let clean_path = dir_str.trim().trim_matches('"');
-    let root = Path::new(clean_path);
-    if !root.exists() || !root.is_dir() {
-        return Err(anyhow!("La ruta indicada no es una carpeta válida."));
-    }
-
-    let indicators: HashSet<String> = load_local_threat_indicators().into_iter().collect();
-    let mut stack = vec![root.to_path_buf()];
-    let mut files_scanned = 0usize;
-    let mut skipped_files = 0usize;
-    let mut threats_found = Vec::new();
-    let max_files_limit = 500usize;
-
-    while let Some(current_dir) = stack.pop() {
-        if files_scanned >= max_files_limit {
-            break;
-        }
-
-        let Ok(entries) = std::fs::read_dir(&current_dir) else {
-            skipped_files += 1;
-            continue;
-        };
-
-        for entry in entries.flatten() {
-            if files_scanned >= max_files_limit {
-                break;
-            }
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.is_file() {
-                match compute_file_sha256(&path) {
-                    Ok((sha256, _)) => {
-                        files_scanned += 1;
-                        if indicators.contains(&sha256.to_lowercase()) {
-                            threats_found.push(format!(
-                                "{} (SHA256: {}...)",
-                                path.display(),
-                                &sha256[..12]
-                            ));
-                        }
-                    }
-                    Err(_) => {
-                        skipped_files += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(FolderScanSummary {
-        files_scanned,
-        threats_found,
-        skipped_files,
-    })
 }

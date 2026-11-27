@@ -1,42 +1,40 @@
 use image::{ImageBuffer, Rgba};
 use rorschach_core::{
-    cached_indicators_count, check_hash_threat_intel, clear_nids_alerts_history,
-    evaluate_connections_nids, list_active_connections, load_nids_alerts_history,
-    scan_directory_local, scan_local_network, sync_free_threat_feed_with_progress,
-    sync_known_devices, toggle_device_block, ActiveConnection, NetworkDevice, NidsAlert,
+    cached_indicators_count, clear_nids_alerts_history, evaluate_network_nids,
+    list_active_connections, load_nids_alerts_history, scan_local_network,
+    sync_free_threat_feed_with_progress, sync_known_devices, toggle_device_block,
+    ActiveConnection, NetworkDevice, NidsAlert,
 };
-use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 slint::include_modules!();
 
-struct ConnectionRefreshPayload {
+struct NidsCyclePayload {
     conns: Vec<ActiveConnection>,
     flagged_ips: HashSet<String>,
-    alerts_count: usize,
+    alerts: Vec<NidsAlert>,
     summary_text: String,
     history: Vec<NidsAlert>,
+    scan_stamp: String,
 }
 
-struct SyncProgressPayload {
+struct SyncTick {
     ratio: f32,
     speed_str: String,
     status_line: String,
 }
 
-struct SyncFinishPayload {
-    updating: bool,
+struct SyncFinish {
     progress: f32,
     speed_text: String,
     status_text: String,
     indicators_count: Option<i32>,
-}
-
-struct ScanFinishPayload {
-    is_threat: bool,
-    result_text: String,
 }
 
 fn ensure_rorschach_icon() -> Option<PathBuf> {
@@ -148,11 +146,12 @@ fn to_ui_connections(
     ModelRc::from(Rc::new(VecModel::from(ui_list)))
 }
 
-fn to_ui_nids_history(list: &[NidsAlert]) -> ModelRc<UiNidsHistoryItem> {
-    let ui_list: Vec<UiNidsHistoryItem> = list
+fn to_ui_nids_alerts(list: &[NidsAlert]) -> ModelRc<UiNidsAlertItem> {
+    let ui_list: Vec<UiNidsAlertItem> = list
         .iter()
-        .map(|a| UiNidsHistoryItem {
+        .map(|a| UiNidsAlertItem {
             timestamp: a.timestamp.clone().into(),
+            category: a.category.clone().into(),
             remote_ip: a.remote_ip.clone().into(),
             remote_port: a.remote_port.clone().into(),
             severity: a.severity.clone().into(),
@@ -173,17 +172,114 @@ where
     rt.block_on(future)
 }
 
+fn launch_nids_scan_cycle(ui: &MainWindow, scan_in_flight: &Arc<AtomicBool>) {
+    if scan_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let flag_clone = Arc::clone(scan_in_flight);
+    let ui_after = ui.as_weak();
+
+    std::thread::spawn(move || {
+        let conns = list_active_connections();
+        let nids_eval = evaluate_network_nids(&conns);
+
+        let mut flagged_ips = nids_eval.matched_ips;
+        for alert in &nids_eval.alerts {
+            if let Some(ref bip) = alert.blockable_ip {
+                flagged_ips.insert(bip.clone());
+            }
+        }
+
+        let alerts_count = nids_eval.alerts.len();
+        let summary_text = if alerts_count == 0 {
+            format!(
+                "NIDS activo • {} conexiones externas analizadas sin indicios de bots, ataques ni minería.",
+                conns.len()
+            )
+        } else {
+            let first = &nids_eval.alerts[0];
+            format!(
+                "ALERTA NIDS ({}): [{}] {} ({}) — {}",
+                alerts_count, first.category, first.remote_ip, first.remote_port, first.reason
+            )
+        };
+
+        let history = load_nids_alerts_history();
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 86400)
+            .unwrap_or(0);
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+
+        let payload = NidsCyclePayload {
+            conns,
+            flagged_ips,
+            alerts: nids_eval.alerts,
+            summary_text,
+            history,
+            scan_stamp: format!("Último ciclo UTC: {:02}:{:02}:{:02}", h, m, s),
+        };
+
+        flag_clone.store(false, Ordering::SeqCst);
+
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(u) = ui_after.upgrade() {
+                u.set_nids_alerts_count(payload.alerts.len() as i32);
+                u.set_nids_summary_text(payload.summary_text.into());
+                u.set_active_alerts(to_ui_nids_alerts(&payload.alerts));
+                u.set_connections(to_ui_connections(&payload.conns, &payload.flagged_ips));
+                u.set_nids_history(to_ui_nids_alerts(&payload.history));
+                u.set_last_scan_label(payload.scan_stamp.into());
+            }
+        });
+    });
+}
+
 fn main() -> anyhow::Result<()> {
     let ui = MainWindow::new()?;
     apply_window_icon(&ui);
-    ui.set_threat_indicators_count(cached_indicators_count() as i32);
-    ui.set_nids_history(to_ui_nids_history(&load_nids_alerts_history()));
+
+    let cached_count = cached_indicators_count();
+    ui.set_threat_indicators_count(cached_count as i32);
+    ui.set_nids_history(to_ui_nids_alerts(&load_nids_alerts_history()));
 
     let initial_devices = scan_local_network().unwrap_or_default();
     let _ = sync_known_devices(&initial_devices);
     ui.set_devices(to_ui_devices(&initial_devices));
 
-    // Escaneo de red
+    let scan_in_flight = Arc::new(AtomicBool::new(false));
+
+    // Primer análisis NIDS inmediato al abrir
+    launch_nids_scan_cycle(&ui, &scan_in_flight);
+
+    // Vigilancia continua automática cada 10 segundos
+    let monitor_timer = Timer::default();
+    let ui_timer_weak = ui.as_weak();
+    let flag_timer = Arc::clone(&scan_in_flight);
+    monitor_timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
+        if let Some(u) = ui_timer_weak.upgrade() {
+            if u.get_shield_enabled() && u.get_auto_monitor_enabled() {
+                launch_nids_scan_cycle(&u, &flag_timer);
+            }
+        }
+    });
+
+    // Botón manual de análisis NIDS
+    let ui_weak = ui.as_weak();
+    let flag_manual = Arc::clone(&scan_in_flight);
+    ui.on_refresh_nids(move || {
+        if let Some(u) = ui_weak.upgrade() {
+            launch_nids_scan_cycle(&u, &flag_manual);
+        }
+    });
+
+    // Escaneo de Red Local (LAN)
     let ui_weak = ui.as_weak();
     ui.on_refresh_network(move || {
         if let Some(ui) = ui_weak.upgrade() {
@@ -199,13 +295,13 @@ fn main() -> anyhow::Result<()> {
                     } else {
                         ui.set_feedback_is_error(true);
                         ui.set_feedback_message(
-                            format!("Nuevo dispositivo detectado: {}", new_devs.join(", ")).into(),
+                            format!("Nuevo dispositivo en LAN: {}", new_devs.join(", ")).into(),
                         );
                     }
                 }
                 Err(e) => {
                     ui.set_feedback_is_error(true);
-                    ui.set_feedback_message(format!("Error al escanear: {}", e).into());
+                    ui.set_feedback_message(format!("Error al escanear LAN: {}", e).into());
                 }
             }
         }
@@ -238,122 +334,18 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Analizar archivo por hash SHA256
-    let ui_weak = ui.as_weak();
-    ui.on_scan_file(move |path_str| {
-        if let Some(ui) = ui_weak.upgrade() {
-            if path_str.trim().is_empty() {
-                ui.set_scan_result_threat(false);
-                ui.set_scan_result_text(
-                    "Pegá la ruta completa de un archivo antes de analizar.".into(),
-                );
-                return;
-            }
-
-            ui.set_scanning_file(true);
-            let path_owned = path_str.to_string();
-            let ui_after_file = ui.as_weak();
-
-            std::thread::spawn(move || {
-                let result = run_async_task(async move { check_hash_threat_intel(&path_owned).await });
-                let payload = match result {
-                    Ok(report) => ScanFinishPayload {
-                        is_threat: report.is_threat,
-                        result_text: format!(
-                            "{} | SHA256: {}... | {}",
-                            report.file_name,
-                            &report.sha256[..12],
-                            report.status
-                        ),
-                    },
-                    Err(e) => ScanFinishPayload {
-                        is_threat: true,
-                        result_text: format!("Error: {}", e),
-                    },
-                };
-
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(u) = ui_after_file.upgrade() {
-                        u.set_scanning_file(false);
-                        u.set_scan_result_threat(payload.is_threat);
-                        u.set_scan_result_text(payload.result_text.into());
-                    }
-                });
-            });
-        }
-    });
-
-    // Escanear carpeta local por SHA256
-    let ui_weak = ui.as_weak();
-    ui.on_scan_folder(move |dir_str| {
-        if let Some(ui) = ui_weak.upgrade() {
-            if dir_str.trim().is_empty() {
-                ui.set_scan_result_threat(false);
-                ui.set_scan_result_text(
-                    "Pegá la ruta completa de una carpeta antes de escanear.".into(),
-                );
-                return;
-            }
-
-            ui.set_scanning_file(true);
-            ui.set_scan_result_threat(false);
-            ui.set_scan_result_text(
-                "Escaneando carpeta localmente (hasta 500 archivos)...".into(),
-            );
-
-            let dir_owned = dir_str.to_string();
-            let ui_after_folder = ui.as_weak();
-
-            std::thread::spawn(move || {
-                let res = scan_directory_local(&dir_owned);
-                let payload = match res {
-                    Ok(summary) => {
-                        if summary.threats_found.is_empty() {
-                            ScanFinishPayload {
-                                is_threat: false,
-                                result_text: format!(
-                                    "Carpeta limpia: {} archivos verificados, {} omitidos, 0 amenazas.",
-                                    summary.files_scanned, summary.skipped_files
-                                ),
-                            }
-                        } else {
-                            ScanFinishPayload {
-                                is_threat: true,
-                                result_text: format!(
-                                    "¡Amenazas detectadas ({})!: {}",
-                                    summary.threats_found.len(),
-                                    summary.threats_found.join(" | ")
-                                ),
-                            }
-                        }
-                    }
-                    Err(e) => ScanFinishPayload {
-                        is_threat: true,
-                        result_text: format!("Error al escanear carpeta: {}", e),
-                    },
-                };
-
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(u) = ui_after_folder.upgrade() {
-                        u.set_scanning_file(false);
-                        u.set_scan_result_threat(payload.is_threat);
-                        u.set_scan_result_text(payload.result_text.into());
-                    }
-                });
-            });
-        }
-    });
-
-    // Sincronizar base de amenazas con progreso, velocidad y respaldo
+    // Sincronizar feeds públicos de atacantes, bots y malware con progreso en vivo
     let ui_weak = ui.as_weak();
     ui.on_sync_updates(move || {
         if let Some(ui) = ui_weak.upgrade() {
             ui.set_updating_feeds(true);
             ui.set_download_progress(0.05);
             ui.set_download_speed_text("0.0 KB/s".into());
-            ui.set_update_status_text("Iniciando sincronización de inteligencia...".into());
+            ui.set_update_status_text("Conectando a feeds comunitarios gratuitos...".into());
 
-            let ui_after_sync = ui.as_weak();
+            let (tx_tick, rx_tick) = mpsc::channel::<SyncTick>();
+            let (tx_done, rx_done) = mpsc::channel::<SyncFinish>();
+
             std::thread::spawn(move || {
                 let result = run_async_task(async move {
                     sync_free_threat_feed_with_progress(|prog| {
@@ -368,10 +360,10 @@ fn main() -> anyhow::Result<()> {
                             if total > 0 {
                                 (prog.bytes_downloaded as f64 / total as f64) as f32
                             } else {
-                                0.4
+                                0.45
                             }
                         } else {
-                            ((kb / 400.0).min(0.9)).max(0.08) as f32
+                            ((kb / 400.0).min(0.92)).max(0.1) as f32
                         };
 
                         let status_line = if prog.bytes_downloaded > 0 {
@@ -383,107 +375,63 @@ fn main() -> anyhow::Result<()> {
                             prog.phase_label
                         };
 
-                        let tick_payload = SyncProgressPayload {
+                        let _ = tx_tick.send(SyncTick {
                             ratio,
                             speed_str,
                             status_line,
-                        };
-
-                        let _ = slint::invoke_from_event_loop(move || {
-                            // Actualización ligera de progreso
-                            let _ = tick_payload;
                         });
                     })
                     .await
                 });
 
-                let finish_payload = match result {
-                    Ok((count, source)) => SyncFinishPayload {
-                        updating: false,
+                let finish = match result {
+                    Ok((count, source)) => SyncFinish {
                         progress: 1.0,
-                        speed_text: "Listo".to_string(),
+                        speed_text: "Completado".to_string(),
                         status_text: format!(
-                            "Base actualizada ({}): {} indicadores activos guardados localmente.",
+                            "Base sincronizada ({}): {} indicadores activos guardados localmente.",
                             source, count
                         ),
                         indicators_count: Some(count as i32),
                     },
-                    Err(e) => SyncFinishPayload {
-                        updating: false,
+                    Err(e) => SyncFinish {
                         progress: 0.0,
                         speed_text: "Error".to_string(),
-                        status_text: format!("Error al actualizar: {}", e),
+                        status_text: format!("Error al sincronizar feeds: {}", e),
                         indicators_count: None,
                     },
                 };
+                let _ = tx_done.send(finish);
+            });
 
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(u) = ui_after_sync.upgrade() {
-                        u.set_updating_feeds(finish_payload.updating);
-                        u.set_download_progress(finish_payload.progress);
-                        u.set_download_speed_text(finish_payload.speed_text.into());
-                        u.set_update_status_text(finish_payload.status_text.into());
-                        if let Some(cnt) = finish_payload.indicators_count {
+            let progress_timer = Rc::new(Timer::default());
+            let timer_ref = Rc::clone(&progress_timer);
+            let ui_poll = ui.as_weak();
+            progress_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
+                if let Some(u) = ui_poll.upgrade() {
+                    while let Ok(tick) = rx_tick.try_recv() {
+                        u.set_download_progress(tick.ratio);
+                        u.set_download_speed_text(tick.speed_str.into());
+                        u.set_update_status_text(tick.status_line.into());
+                    }
+                    if let Ok(done) = rx_done.try_recv() {
+                        u.set_updating_feeds(false);
+                        u.set_download_progress(done.progress);
+                        u.set_download_speed_text(done.speed_text.into());
+                        u.set_update_status_text(done.status_text.into());
+                        if let Some(cnt) = done.indicators_count {
                             u.set_threat_indicators_count(cnt);
                         }
+                        timer_ref.stop();
                     }
-                });
-            });
-        }
-    });
-
-    // Refrescar conexiones externas activas + evaluación NIDS en segundo plano
-    let ui_weak = ui.as_weak();
-    ui.on_refresh_connections(move || {
-        if let Some(ui) = ui_weak.upgrade() {
-            let ui_after_conns = ui.as_weak();
-            std::thread::spawn(move || {
-                let conns = list_active_connections();
-                let nids_eval = evaluate_connections_nids(&conns);
-
-                let mut flagged_ips = nids_eval.matched_ips;
-                for alert in &nids_eval.alerts {
-                    flagged_ips.insert(alert.remote_ip.clone());
-                }
-
-                let alerts_count = nids_eval.alerts.len();
-                let summary_text = if alerts_count == 0 {
-                    "NIDS activo • Sin coincidencias con la base de amenazas ni señales anómalas."
-                        .to_string()
                 } else {
-                    let first = &nids_eval.alerts[0];
-                    format!(
-                        "Alerta NIDS ({}): {} ({}:{}) — {}",
-                        alerts_count,
-                        first.severity,
-                        first.remote_ip,
-                        first.remote_port,
-                        first.reason
-                    )
-                };
-
-                let history = load_nids_alerts_history();
-                let payload = ConnectionRefreshPayload {
-                    conns,
-                    flagged_ips,
-                    alerts_count,
-                    summary_text,
-                    history,
-                };
-
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(u) = ui_after_conns.upgrade() {
-                        u.set_nids_alerts_count(payload.alerts_count as i32);
-                        u.set_nids_summary_text(payload.summary_text.into());
-                        u.set_connections(to_ui_connections(&payload.conns, &payload.flagged_ips));
-                        u.set_nids_history(to_ui_nids_history(&payload.history));
-                    }
-                });
+                    timer_ref.stop();
+                }
             });
         }
     });
 
-    // Bloquear / Desbloquear IP remota desde Conexiones Activas
+    // Bloquear / Desbloquear IP remota desde Monitor NIDS
     let ui_weak = ui.as_weak();
     ui.on_block_remote_ip(move |index| {
         if let Some(ui) = ui_weak.upgrade() {
@@ -510,12 +458,12 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Limpiar historial NIDS
+    // Limpiar bitácora NIDS
     let ui_weak = ui.as_weak();
     ui.on_clear_nids_history(move || {
         if let Some(ui) = ui_weak.upgrade() {
             let _ = clear_nids_alerts_history();
-            ui.set_nids_history(to_ui_nids_history(&[]));
+            ui.set_nids_history(to_ui_nids_alerts(&[]));
         }
     });
 

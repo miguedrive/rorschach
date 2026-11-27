@@ -1,7 +1,8 @@
 use anyhow::{anyhow, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
@@ -11,16 +12,10 @@ pub struct DownloadProgress {
     pub phase_label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ThreatFeedStatus {
-    pub total_indicators: usize,
-    pub last_updated: String,
-    pub app_update_available: Option<String>,
-}
-
 #[derive(Deserialize)]
-struct GithubRelease {
+struct GitHubRelease {
     tag_name: String,
+    html_url: String,
 }
 
 fn threat_feed_cache_path() -> PathBuf {
@@ -29,153 +24,132 @@ fn threat_feed_cache_path() -> PathBuf {
     base
 }
 
-async fn try_download_feed<F>(
+pub fn cached_indicators_count() -> usize {
+    let path = threat_feed_cache_path();
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    content
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .count()
+}
+
+pub async fn check_github_release(repo_slug: &str) -> Result<(String, String)> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo_slug);
+    let client = reqwest::Client::builder()
+        .user_agent("Rorschach-NIDS/0.2")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+
+    let resp = client.get(&url).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("GitHub respondió con estado {}", resp.status()));
+    }
+
+    let rel: GitHubRelease = resp.json().await?;
+    Ok((rel.tag_name, rel.html_url))
+}
+
+async fn download_feed_text<F>(
     client: &reqwest::Client,
     url: &str,
-    source_name: &str,
+    label: &str,
     on_progress: &mut F,
-) -> Result<Vec<String>>
+) -> Result<String>
 where
-    F: FnMut(DownloadProgress) + Send,
+    F: FnMut(DownloadProgress),
 {
     on_progress(DownloadProgress {
         bytes_downloaded: 0,
         total_bytes: None,
         speed_kbps: 0.0,
-        phase_label: format!("Consultando {}...", source_name),
+        phase_label: format!("Conectando a {}...", label),
     });
 
-    let mut resp = client.get(url).send().await?;
-
+    let start = Instant::now();
+    let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
-        return Err(anyhow!(
-            "{} respondió con HTTP {}",
-            source_name,
-            resp.status()
-        ));
+        return Err(anyhow!("{} devolvió HTTP {}", label, resp.status()));
     }
 
     let total_bytes = resp.content_length();
-    let mut bytes_downloaded: u64 = 0;
-    let mut buffer: Vec<u8> = Vec::new();
-    let start = Instant::now();
-    let mut last_ui_report = Instant::now();
+    let body_bytes = resp.bytes().await?;
+    let elapsed_secs = start.elapsed().as_secs_f64().max(0.001);
+    let len_u64 = body_bytes.len() as u64;
+    let speed_kbps = (len_u64 as f64 / 1024.0) / elapsed_secs;
 
-    while let Some(chunk) = resp.chunk().await? {
-        bytes_downloaded += chunk.len() as u64;
-        buffer.extend_from_slice(&chunk);
-
-        if last_ui_report.elapsed().as_millis() >= 120 {
-            let elapsed_secs = start.elapsed().as_secs_f64().max(0.05);
-            let speed_kbps = (bytes_downloaded as f64 / 1024.0) / elapsed_secs;
-            on_progress(DownloadProgress {
-                bytes_downloaded,
-                total_bytes,
-                speed_kbps,
-                phase_label: format!("Recibiendo datos de {}...", source_name),
-            });
-            last_ui_report = Instant::now();
-        }
-    }
-
-    let elapsed_secs = start.elapsed().as_secs_f64().max(0.05);
-    let speed_kbps = (bytes_downloaded as f64 / 1024.0) / elapsed_secs;
     on_progress(DownloadProgress {
-        bytes_downloaded,
+        bytes_downloaded: len_u64,
         total_bytes,
         speed_kbps,
-        phase_label: format!("Procesando indicadores de {}...", source_name),
+        phase_label: format!("Descargado {}", label),
     });
 
-    let body = String::from_utf8_lossy(&buffer);
-    let indicators: Vec<String> = body
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.to_string())
-        .collect();
-
-    if indicators.is_empty() {
-        return Err(anyhow!("{} devolvió una lista vacía.", source_name));
-    }
-
-    Ok(indicators)
+    Ok(String::from_utf8_lossy(&body_bytes).to_string())
 }
 
-/// Descarga feeds gratuitos de Abuse.ch con timeouts controlados y respaldo automático
+/// Descarga y unifica feeds públicos gratuitos de IPs atacantes, bots y malware
 pub async fn sync_free_threat_feed_with_progress<F>(mut on_progress: F) -> Result<(usize, String)>
 where
-    F: FnMut(DownloadProgress) + Send,
+    F: FnMut(DownloadProgress),
 {
     let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Rorschach-Shield/0.1")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
+        .user_agent("Rorschach-NIDS/0.2")
+        .timeout(std::time::Duration::from_secs(20))
         .build()?;
 
     let sources = [
-        ("https://urlhaus.abuse.ch/downloads/text_online/", "URLhaus"),
-        ("https://feodotracker.abuse.ch/downloads/ipblocklist.txt", "Feodo Tracker"),
+        (
+            "Blocklist.de (Atacantes 48h)",
+            "https://lists.blocklist.de/lists/all.txt",
+        ),
+        (
+            "Blocklist.de (Bots / IRC-Bots)",
+            "https://lists.blocklist.de/lists/bots.txt",
+        ),
+        (
+            "URLhaus abuse.ch (Malware/Botnets)",
+            "https://urlhaus.abuse.ch/downloads/text_online/",
+        ),
     ];
 
-    let mut last_err = anyhow!("No se pudo contactar a ningún feed gratuito.");
+    let mut unique_indicators = HashSet::new();
+    let mut ok_sources = Vec::new();
 
-    for (url, name) in sources {
-        match try_download_feed(&client, url, name, &mut on_progress).await {
-            Ok(indicators) => {
-                let count = indicators.len();
-                let cache_path = threat_feed_cache_path();
-                std::fs::write(&cache_path, indicators.join("\n"))?;
-                return Ok((count, name.to_string()));
+    for (label, url) in sources {
+        if let Ok(raw_text) = download_feed_text(&client, url, label, &mut on_progress).await {
+            let mut added = 0usize;
+            for line in raw_text.lines() {
+                let trimmed = line.trim().to_lowercase();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    if unique_indicators.insert(trimmed) {
+                        added += 1;
+                    }
+                }
             }
-            Err(e) => {
-                last_err = e;
+            if added > 0 {
+                ok_sources.push(label);
             }
         }
     }
 
-    Err(last_err)
+    if unique_indicators.is_empty() {
+        return Err(anyhow!(
+            "No se pudo descargar ningún feed público. Verificá tu salida a Internet."
+        ));
+    }
+
+    let mut sorted_list: Vec<String> = unique_indicators.into_iter().collect();
+    sorted_list.sort();
+
+    let count = sorted_list.len();
+    let joined = sorted_list.join("\n");
+    std::fs::write(threat_feed_cache_path(), joined)?;
+
+    Ok((count, ok_sources.join(" + ")))
 }
 
-pub async fn sync_free_threat_feed() -> Result<usize> {
-    let (count, _) = sync_free_threat_feed_with_progress(|_| {}).await?;
-    Ok(count)
-}
-
-pub fn cached_indicators_count() -> usize {
-    let cache_path = threat_feed_cache_path();
-    if let Ok(content) = std::fs::read_to_string(cache_path) {
-        content.lines().filter(|l| !l.trim().is_empty()).count()
-    } else {
-        0
-    }
-}
-
-pub async fn check_github_release(repo_slug: &str, current_version: &str) -> Result<Option<String>> {
-    if repo_slug.trim().is_empty() || repo_slug.contains("tu-usuario") {
-        return Ok(None);
-    }
-
-    let client = reqwest::Client::builder()
-        .user_agent("Rorschach-Shield/0.1")
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(8))
-        .build()?;
-
-    let url = format!("https://api.github.com/repos/{}/releases/latest", repo_slug);
-    let resp = client.get(&url).send().await?;
-
-    if !resp.status().is_success() {
-        return Ok(None);
-    }
-
-    let release: GithubRelease = resp.json().await?;
-    let remote = release.tag_name.trim_start_matches('v');
-    let local = current_version.trim_start_matches('v');
-
-    if remote != local {
-        Ok(Some(release.tag_name))
-    } else {
-        Ok(None)
-    }
+pub async fn sync_free_threat_feed() -> Result<(usize, String)> {
+    sync_free_threat_feed_with_progress(|_| {}).await
 }
