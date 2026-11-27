@@ -1,24 +1,17 @@
+![Rorschach NIDS Banner](./banner-rorschach.png)
+
 # Rorschach NIDS
 
-Sistema de Detección de Intrusos en Red (NIDS) de código abierto (**GPLv3**) escrito en **Rust** con interfaz gráfica en **Slint**, enfocado en el monitoreo continuo de conexiones salientes, detección de minería oculta (cryptominers), actividad de bots/C2 y descubrimiento de dispositivos en la red local (LAN).
+Sistema de Detección de Intrusos en Red (NIDS) de código abierto (**GPLv3**) escrito en **Rust** con interfaz gráfica en **Slint**, enfocado en el monitoreo continuo de conexiones salientes, detección de minería oculta (cryptomining), identificación de bots/C2 y descubrimiento de dispositivos en la red local (LAN).
 
 ## Características principales
 
-* **Monitor NIDS en tiempo real:** Análisis periódico automático (cada 10 segundos) y bajo demanda de conexiones externas activas, con resolución PTR inversa, historial local de alertas y notificación dedicada ante detecciones de minería.
-* **Detección anti-minería y bots:** Evaluación de puertos Stratum/minería habituales, nombres de host asociados a pools o infraestructura C2, comportamientos multi-puerto anómalos y procesos locales conocidos de minería.
-* **Inventario LAN y acciones de firewall:** Descubrimiento de equipos en la subred local y bloqueo/desbloqueo de IPs desde la interfaz.
-* **Inteligencia de amenazas mediante feeds públicos gratuitos:** Sincronización de indicadores en caché local sin requerir claves de API de pago.
+* **Monitor NIDS en tiempo real:** Análisis periódico automático y bajo demanda de conexiones externas activas, con resolución PTR inversa, filtros rápidos (`Todas`, `ESTABLISHED`, `TIME_WAIT`, `Con Alerta`), historial local de alertas y notificaciones del sistema ante detecciones críticas de minería o bots/ataques.
+* **Detección heurística y feeds de amenazas:** Contraste contra feeds públicos descargados en caché local, palabras clave de pools/botnets, puertos Stratum/IRC/Telnet sospechosos y detección de procesos de minería activos.
+* **Lista blanca local (`allowlist`):** Exclusión de IPs, subredes CIDR IPv4 o dominios de confianza mediante `rorschach_allowlist.txt` para reducir falsos positivos.
+* **Red Local (LAN) y control de firewall:** Escaneo de dispositivos en la red local, detección de incorporaciones nuevas y bloqueo/desbloqueo desde la interfaz.
 
-## Feeds de inteligencia de amenazas
-
-La sincronización de feeds utiliza listas públicas y gratuitas de la comunidad:
-
-* **Blocklist.de:** Listas de IPs reportadas por ataques activos y bots/IRC-bots.
-* **SSLBL (`abuse.ch`):** Lista de direcciones IP asociadas a servidores C2 y certificados maliciosos.
-* **Feodo Tracker (`abuse.ch`):** Lista de servidores C2 de botnets.
-* **URLhaus (`abuse.ch`):** Indicadores activos vinculados a distribución de malware y botnets.
-
-## Ejecución en desarrollo
+## Compilación y ejecución
 
 Desde la raíz del workspace:
 
