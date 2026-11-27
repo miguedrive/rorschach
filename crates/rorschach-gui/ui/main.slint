@@ -39,8 +39,10 @@ component VectorIcon inherits Rectangle {
     background: transparent;
 
     Path {
-        width: 100%;
-        height: 100%;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: 0px;
+        y: 0px;
         viewbox-x: 0;
         viewbox-y: 0;
         viewbox-width: 24;
@@ -50,21 +52,42 @@ component VectorIcon inherits Rectangle {
     }
 }
 
+// Máscara estilo Rorschach (Watchmen): fondo blanco con manchas de tinta negras
 component RorschachMark inherits Rectangle {
     in property <image> emblem-image;
-    width: 40px;
-    height: 40px;
-    border-radius: 20px;
-    clip: true;
-    background: #0b0e13;
-    border-width: 1px;
-    border-color: #232c3b;
 
-    Image {
-        source: root.emblem-image;
-        width: 100%;
-        height: 100%;
-        image-fit: cover;
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+    background: #f3f6fa;
+    border-width: 1px;
+    border-color: #2d3748;
+    clip: true;
+
+    Path {
+        width: 34px;
+        height: 34px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: #0b0e14;
+        commands: "M12 3.2c-1.8 0-3.1 1.4-2.8 3.2C7.4 5.2 4.3 5.5 3.1 7.8c-1.1 2.1.4 4.4 2.9 4.5-1.4 1.3-1.6 3.5-.3 4.8 1.2 1.2 3.1.9 4.1-.4.4 1.8 1.1 3.6 2.2 3.6 1.1 0 1.8-1.8 2.2-3.6 1 1.3 2.9 1.6 4.1.4 1.3-1.3 1.1-3.5-.3-4.8 2.5-.1 4-2.4 2.9-4.5-1.2-2.3-4.3-2.6-6.1-1.4.3-1.8-1-3.2-2.8-3.2z";
+    }
+
+    Path {
+        width: 34px;
+        height: 34px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: #f3f6fa;
+        commands: "M6.4 9.6l3.4 1.1-1.6 1.7-2.2-.8.4-2zm11.2 0l-3.4 1.1 1.6 1.7 2.2-.8-.4-2z";
     }
 }
 
@@ -74,7 +97,7 @@ component SideNavTab inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
 
-    height: 42px;
+    height: 44px;
     border-radius: 8px;
     background: active ? #19222e : transparent;
 
@@ -84,22 +107,29 @@ component SideNavTab inherits Rectangle {
     }
 
     HorizontalBox {
-        padding-left: 10px;
+        padding-left: 12px;
         padding-right: 12px;
-        spacing: 10px;
+        spacing: 12px;
         alignment: start;
 
         Rectangle {
             width: 3px;
-            height: 18px;
+            height: 20px;
             border-radius: 2px;
             background: active ? #3fb950 : transparent;
         }
 
-        VectorIcon {
-            path-data: root.icon-path;
-            icon-color: active ? #3fb950 : #7d8590;
-            icon-size: 16px;
+        Rectangle {
+            width: 18px;
+            height: 24px;
+            background: transparent;
+            VectorIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                path-data: root.icon-path;
+                icon-color: active ? #3fb950 : #8b949e;
+                icon-size: 17px;
+            }
         }
 
         Text {
@@ -116,8 +146,8 @@ component SideNavTab inherits Rectangle {
 export component MainWindow inherits Window {
     title: "Rorschach NIDS";
     icon: root.window-icon;
-    min-width: 1020px;
-    min-height: 660px;
+    min-width: 1060px;
+    min-height: 680px;
     background: #0f141b;
 
     in-out property <image> window-icon;
@@ -164,9 +194,9 @@ export component MainWindow inherits Window {
         spacing: 0px;
         padding: 0px;
 
-        // ==================== RAIL LATERAL (248px) ====================
+        // ==================== RAIL LATERAL (260px) ====================
         Rectangle {
-            width: 248px;
+            width: 260px;
             background: #0b0f15;
 
             VerticalBox {
@@ -183,6 +213,7 @@ export component MainWindow inherits Window {
                     VerticalBox {
                         spacing: 2px;
                         alignment: center;
+                        horizontal-stretch: 1;
                         Text {
                             text: "Rorschach";
                             font-size: 16px;
@@ -270,13 +301,13 @@ export component MainWindow inherits Window {
             horizontal-stretch: 1;
             padding-top: 22px;
             padding-bottom: 20px;
-            padding-left: 28px;
-            padding-right: 28px;
-            spacing: 18px;
+            padding-left: 26px;
+            padding-right: 26px;
+            spacing: 16px;
 
             // Banda superior de estado global
             Rectangle {
-                height: 72px;
+                height: 74px;
                 border-radius: 10px;
                 border-width: 1px;
                 border-color: root.nids-alerts-count > 0 ? #5c2128 : (shield-enabled ? #213d2e : #232a36);
@@ -285,22 +316,32 @@ export component MainWindow inherits Window {
                 HorizontalBox {
                     padding-left: 18px;
                     padding-right: 18px;
+                    spacing: 12px;
                     alignment: space-between;
 
                     HorizontalBox {
-                        spacing: 14px;
+                        spacing: 12px;
                         alignment: start;
+                        horizontal-stretch: 1;
 
                         Rectangle {
-                            width: 10px;
-                            height: 10px;
-                            border-radius: 5px;
-                            background: root.nids-alerts-count > 0 ? #f85149 : (shield-enabled ? #3fb950 : #6e7681);
+                            width: 14px;
+                            height: 36px;
+                            background: transparent;
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 10px;
+                                height: 10px;
+                                border-radius: 5px;
+                                background: root.nids-alerts-count > 0 ? #f85149 : (shield-enabled ? #3fb950 : #6e7681);
+                            }
                         }
 
                         VerticalBox {
                             spacing: 2px;
                             alignment: center;
+                            horizontal-stretch: 1;
                             Text {
                                 text: root.nids-alerts-count > 0
                                     ? "Alerta NIDS: Actividad sospechosa detectada (" + root.nids-alerts-count + ")"
@@ -308,11 +349,13 @@ export component MainWindow inherits Window {
                                 font-size: 15px;
                                 font-weight: 700;
                                 color: #f0f6fc;
+                                wrap: word-wrap;
                             }
                             Text {
                                 text: root.feedback-message;
                                 font-size: 12px;
                                 color: (root.feedback-is-error || root.nids-alerts-count > 0) ? #f85149 : #8b949e;
+                                wrap: word-wrap;
                             }
                         }
                     }
@@ -351,10 +394,17 @@ export component MainWindow inherits Window {
                         padding-right: 14px;
                         spacing: 10px;
 
-                        VectorIcon {
-                            path-data: root.svg-alert;
-                            icon-color: #ff6b6b;
-                            icon-size: 18px;
+                        Rectangle {
+                            width: 20px;
+                            height: 22px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-alert;
+                                icon-color: #ff6b6b;
+                                icon-size: 18px;
+                            }
                         }
 
                         Text {
@@ -369,24 +419,32 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Barra de resumen NIDS
                 Rectangle {
-                    height: 38px;
+                    min-height: 40px;
                     border-radius: 8px;
                     border-width: 1px;
                     border-color: root.nids-alerts-count > 0 ? #5c2128 : #1e2633;
                     background: root.nids-alerts-count > 0 ? #261216 : #141a23;
 
                     HorizontalBox {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
                         padding-left: 14px;
                         padding-right: 14px;
                         spacing: 10px;
                         alignment: start;
 
-                        VectorIcon {
-                            path-data: root.svg-shield;
-                            icon-color: root.nids-alerts-count > 0 ? #f85149 : #3fb950;
-                            icon-size: 15px;
+                        Rectangle {
+                            width: 18px;
+                            height: 22px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-shield;
+                                icon-color: root.nids-alerts-count > 0 ? #f85149 : #3fb950;
+                                icon-size: 16px;
+                            }
                         }
 
                         Text {
@@ -396,26 +454,35 @@ export component MainWindow inherits Window {
                             color: root.nids-alerts-count > 0 ? #f85149 : #c9d1d9;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            wrap: word-wrap;
                         }
                     }
                 }
 
-                // Alertas activas (solo visible cuando hay alertas)
                 if root.active-alerts.length > 0: VerticalBox {
                     spacing: 6px;
                     HorizontalBox {
                         spacing: 8px;
                         alignment: start;
-                        VectorIcon {
-                            path-data: root.svg-alert;
-                            icon-color: #f85149;
-                            icon-size: 15px;
+                        Rectangle {
+                            width: 18px;
+                            height: 22px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-alert;
+                                icon-color: #f85149;
+                                icon-size: 16px;
+                            }
                         }
                         Text {
                             text: "Alertas Activas en Este Ciclo (" + root.active-alerts.length + ")";
                             font-size: 13px;
                             font-weight: 700;
                             color: #f85149;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
                     }
                     ListView {
@@ -447,16 +514,23 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Encabezado de sección con icono SVG gris
                 HorizontalBox {
+                    spacing: 12px;
                     alignment: space-between;
                     HorizontalBox {
-                        spacing: 8px;
+                        spacing: 10px;
                         alignment: start;
-                        VectorIcon {
-                            path-data: root.svg-pulse;
-                            icon-color: #8b949e;
-                            icon-size: 17px;
+                        Rectangle {
+                            width: 18px;
+                            height: 24px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-pulse;
+                                icon-color: #8b949e;
+                                icon-size: 17px;
+                            }
                         }
                         Text {
                             text: "Conexiones Externas (" + root.connections.length + ")";
@@ -464,6 +538,7 @@ export component MainWindow inherits Window {
                             font-weight: 700;
                             color: #f0f6fc;
                             vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
                     }
                     Text {
@@ -474,7 +549,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Cabecera de columnas (alineada al pixel con las filas)
                 HorizontalBox {
                     padding-left: 12px;
                     padding-right: 26px;
@@ -513,7 +587,6 @@ export component MainWindow inherits Window {
                     background: #1e2633;
                 }
 
-                // Filas de conexiones
                 ListView {
                     vertical-stretch: 1;
                     for conn[idx] in root.connections: VerticalBox {
@@ -549,7 +622,6 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // Columna ESTADO sin recorte vertical ni horizontal
                                 HorizontalBox {
                                     width: 136px;
                                     alignment: center;
@@ -574,7 +646,6 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // Columna FIREWALL
                                 HorizontalBox {
                                     width: 116px;
                                     alignment: end;
@@ -599,16 +670,23 @@ export component MainWindow inherits Window {
                     background: #1e2633;
                 }
 
-                // Bitácora Histórica NIDS con icono SVG gris
                 HorizontalBox {
+                    spacing: 12px;
                     alignment: space-between;
                     HorizontalBox {
-                        spacing: 8px;
+                        spacing: 10px;
                         alignment: start;
-                        VectorIcon {
-                            path-data: root.svg-history;
-                            icon-color: #8b949e;
-                            icon-size: 16px;
+                        Rectangle {
+                            width: 18px;
+                            height: 22px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-history;
+                                icon-color: #8b949e;
+                                icon-size: 16px;
+                            }
                         }
                         Text {
                             text: "Bitácora Histórica (" + root.nids-history.length + ")";
@@ -616,6 +694,7 @@ export component MainWindow inherits Window {
                             font-weight: 700;
                             color: #f0f6fc;
                             vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
                     }
                     Button {
@@ -668,14 +747,22 @@ export component MainWindow inherits Window {
                 spacing: 12px;
 
                 HorizontalBox {
+                    spacing: 12px;
                     alignment: space-between;
                     HorizontalBox {
-                        spacing: 8px;
+                        spacing: 10px;
                         alignment: start;
-                        VectorIcon {
-                            path-data: root.svg-lan;
-                            icon-color: #8b949e;
-                            icon-size: 17px;
+                        Rectangle {
+                            width: 18px;
+                            height: 24px;
+                            background: transparent;
+                            VectorIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-lan;
+                                icon-color: #8b949e;
+                                icon-size: 17px;
+                            }
                         }
                         Text {
                             text: "Dispositivos en la Red Local (" + root.devices.length + ")";
@@ -683,6 +770,7 @@ export component MainWindow inherits Window {
                             font-weight: 700;
                             color: #f0f6fc;
                             vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
                     }
                     Button {
@@ -691,7 +779,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Cabecera alineada
                 HorizontalBox {
                     padding-left: 12px;
                     padding-right: 26px;
@@ -813,12 +900,19 @@ export component MainWindow inherits Window {
                 spacing: 16px;
 
                 HorizontalBox {
-                    spacing: 8px;
+                    spacing: 10px;
                     alignment: start;
-                    VectorIcon {
-                        path-data: root.svg-shield;
-                        icon-color: #8b949e;
-                        icon-size: 18px;
+                    Rectangle {
+                        width: 20px;
+                        height: 24px;
+                        background: transparent;
+                        VectorIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            path-data: root.svg-shield;
+                            icon-color: #8b949e;
+                            icon-size: 18px;
+                        }
                     }
                     Text {
                         text: "Inteligencia de Amenazas";
@@ -826,6 +920,7 @@ export component MainWindow inherits Window {
                         font-weight: 700;
                         color: #f0f6fc;
                         vertical-alignment: center;
+                        horizontal-stretch: 1;
                     }
                 }
 
