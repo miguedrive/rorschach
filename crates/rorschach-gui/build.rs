@@ -57,18 +57,33 @@ fn main() {
 
     #[cfg(windows)]
     {
+        let mut res = winres::WindowsResource::new();
+
         if let Ok(img) = image::open(&png_path) {
             let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
             let ico_path = out_dir.join("rorschach.ico");
             let resized = img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3);
-
             if resized.save(&ico_path).is_ok() {
-                let mut res = winres::WindowsResource::new();
                 res.set_icon(ico_path.to_str().unwrap());
-                if let Err(e) = res.compile() {
-                    println!("cargo:warning=No se pudo incrustar el icono en el .exe: {}", e);
-                }
             }
+        }
+
+        res.set_manifest(
+            r#"
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#,
+        );
+
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=No se pudo compilar recursos de Windows (icono/UAC): {}", e);
         }
     }
 }

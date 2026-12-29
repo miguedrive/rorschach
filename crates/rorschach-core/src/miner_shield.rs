@@ -68,6 +68,16 @@ const KNOWN_MINER_PROCESS_NAMES: &[&str] = &[
     "wildrig",
 ];
 
+#[cfg(target_os = "windows")]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 /// Evalúa conexiones activas buscando indicios de pools de minería o tráfico Stratum
 pub fn scan_connections_for_miners(connections: &[ActiveConnection]) -> MinerShieldReport {
     let mut detections = Vec::new();
@@ -94,7 +104,9 @@ pub fn scan_connections_for_miners(connections: &[ActiveConnection]) -> MinerShi
                 let reason = match (port_match, host_match) {
                     (Some(pr), true) => format!("{} + dominio/host asociado a pool", pr),
                     (Some(pr), false) => pr.to_string(),
-                    (None, true) => "Nombre de host coincide con palabra clave de pool de minería".to_string(),
+                    (None, true) => {
+                        "Nombre de host coincide con palabra clave de pool de minería".to_string()
+                    }
                     (None, false) => unreachable!(),
                 };
 
@@ -123,7 +135,7 @@ pub fn scan_processes_for_miners() -> Vec<MinerDetection> {
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output() {
+        if let Ok(output) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines() {
                 let cols: Vec<String> = line

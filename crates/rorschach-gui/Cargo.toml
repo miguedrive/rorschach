@@ -10,6 +10,8 @@ slint.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 image = "0.25"
 rorschach-core = { path = "../rorschach-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [build-dependencies]
 slint-build = "1.8"

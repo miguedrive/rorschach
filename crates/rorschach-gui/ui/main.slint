@@ -1,13 +1,16 @@
-import { Button, Switch, VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
+import { VerticalBox, HorizontalBox, ListView } from "std-widgets.slint";
 
 export struct UiDevice {
     ip: string,
     mac: string,
+    vendor: string,
     hostname: string,
     label: string,
+    link-type: string, // "Wi-Fi" | "Ethernet" | "Desconocido"
     is-gateway: bool,
     is-self: bool,
     blocked: bool,
+    online: bool,
 }
 
 export struct UiConnection {
@@ -32,7 +35,7 @@ export struct UiNidsAlertItem {
 component VectorIcon inherits Rectangle {
     in property <string> path-data;
     in property <color> icon-color: #8b949e;
-    in property <length> icon-size: 20px;
+    in property <length> icon-size: 16px;
 
     width: root.icon-size;
     height: root.icon-size;
@@ -49,142 +52,227 @@ component VectorIcon inherits Rectangle {
         viewbox-height: 24;
         fill: root.icon-color;
         commands: root.path-data;
+
+        animate fill { duration: 140ms; easing: ease-out; }
     }
 }
 
-// Máscara estilo Rorschach (Watchmen): fondo blanco con manchas de tinta negras
-component RorschachMark inherits Rectangle {
-    in property <image> emblem-image;
+component IconSlot inherits Rectangle {
+    in property <string> path-data;
+    in property <color> icon-color: #8b949e;
+    in property <length> icon-size: 16px;
 
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
-    background: #f3f6fa;
-    border-width: 1px;
-    border-color: #2d3748;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        path-data: root.path-data;
+        icon-color: root.icon-color;
+        icon-size: root.icon-size;
+    }
+}
+
+component EmeraldMark inherits Rectangle {
+    width: 34px;
+    height: 34px;
+    border-radius: 6px;
+    background: #f0f6fc;
     clip: true;
 
     Path {
-        width: 34px;
-        height: 34px;
+        width: 26px;
+        height: 26px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         viewbox-x: 0;
         viewbox-y: 0;
         viewbox-width: 24;
         viewbox-height: 24;
-        fill: #0b0e14;
+        fill: #0d1511;
         commands: "M12 3.2c-1.8 0-3.1 1.4-2.8 3.2C7.4 5.2 4.3 5.5 3.1 7.8c-1.1 2.1.4 4.4 2.9 4.5-1.4 1.3-1.6 3.5-.3 4.8 1.2 1.2 3.1.9 4.1-.4.4 1.8 1.1 3.6 2.2 3.6 1.1 0 1.8-1.8 2.2-3.6 1 1.3 2.9 1.6 4.1.4 1.3-1.3 1.1-3.5-.3-4.8 2.5-.1 4-2.4 2.9-4.5-1.2-2.3-4.3-2.6-6.1-1.4.3-1.8-1-3.2-2.8-3.2z";
-    }
-
-    Path {
-        width: 34px;
-        height: 34px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: #f3f6fa;
-        commands: "M6.4 9.6l3.4 1.1-1.6 1.7-2.2-.8.4-2zm11.2 0l-3.4 1.1 1.6 1.7 2.2-.8-.4-2z";
     }
 }
 
-component SideNavTab inherits Rectangle {
+component UiSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled();
+
+    width: 34px;
+    height: 18px;
+    border-radius: 9px;
+    background: checked ? #238636 : #2a2f38;
+    border-width: 1px;
+    border-color: checked ? #3fb950 : #3b424e;
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 150ms; easing: ease-out; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+
+    Rectangle {
+        x: checked ? 17px : 2px;
+        y: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: #ffffff;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+}
+
+component FlatBtn inherits Rectangle {
     in property <string> label;
+    in property <bool> enabled: true;
+    in property <string> variant: "ghost"; // "ghost" | "danger" | "accent"
+    callback clicked();
+
+    height: 28px;
+    width: max(84px, txt.preferred-width + 20px);
+    border-radius: 4px;
+    border-width: 1px;
+    opacity: enabled ? 1.0 : 0.45;
+
+    border-color: variant == "danger"
+        ? (ta.has-hover ? #f05242 : #6b2323)
+        : (variant == "accent"
+            ? (ta.has-hover ? #3fb950 : #238636)
+            : (ta.has-hover ? #58606e : #343a46));
+
+    background: variant == "danger"
+        ? (ta.has-hover ? #3a1416 : #241012)
+        : (variant == "accent"
+            ? (ta.has-hover ? #2ea043 : #1d6f32)
+            : (ta.has-hover ? #252a34 : #1b1f27));
+
+    animate background { duration: 120ms; easing: ease-out; }
+    animate border-color { duration: 120ms; easing: ease-out; }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    txt := Text {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        font-size: 11px;
+        font-weight: 600;
+        color: variant == "accent" ? #ffffff : (variant == "danger" ? #ff857a : #d6dce5);
+    }
+}
+
+component RailIconButton inherits Rectangle {
+    in property <string> tooltip;
     in property <string> icon-path;
     in property <bool> active: false;
     callback clicked();
 
     height: 44px;
-    border-radius: 8px;
-    background: active ? #19222e : transparent;
+    background: active ? #16221c : (ta.has-hover ? #181c24 : transparent);
+    animate background { duration: 140ms; easing: ease-out; }
 
-    TouchArea {
+    ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
-    HorizontalBox {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 12px;
-        alignment: start;
+    Rectangle {
+        x: 0px;
+        y: 6px;
+        width: 3px;
+        height: active ? 32px : 0px;
+        opacity: active ? 1.0 : 0.0;
+        background: #3fb950;
+        animate height { duration: 160ms; easing: ease-out; }
+        animate opacity { duration: 130ms; easing: ease-out; }
+    }
 
-        Rectangle {
-            width: 3px;
-            height: 20px;
-            border-radius: 2px;
-            background: active ? #3fb950 : transparent;
-        }
-
-        Rectangle {
-            width: 24px;
-            height: 24px;
-            background: transparent;
-            VectorIcon {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                path-data: root.icon-path;
-                icon-color: active ? #3fb950 : #8b949e;
-                icon-size: 20px;
-            }
-        }
-
-        Text {
-            text: root.label;
-            font-size: 13px;
-            font-weight: active ? 700 : 500;
-            color: active ? #f0f6fc : #9aa5b4;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
+    IconSlot {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        path-data: root.icon-path;
+        icon-color: active ? #56d364 : (ta.has-hover ? #d6dce5 : #7d8594);
+        icon-size: 18px;
     }
 }
 
-component FilterChip inherits Rectangle {
+component FacetCol inherits VerticalLayout {
+    in property <string> title;
+    in property <string> value;
+    in property <color> value-color: #e6edf3;
+
+    padding: 0px;
+    spacing: 2px;
+    horizontal-stretch: 1;
+
+    Text {
+        text: root.title;
+        font-size: 11px;
+        font-weight: 600;
+        color: #8b949e;
+    }
+    Text {
+        text: root.value;
+        font-size: 16px;
+        font-weight: 700;
+        color: root.value-color;
+    }
+}
+
+component FilterTab inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
     callback clicked();
 
-    height: 28px;
-    border-radius: 6px;
+    height: 26px;
+    width: txt.preferred-width + 18px;
+    border-radius: 3px;
     border-width: 1px;
-    border-color: selected ? #3fb950 : #232c3b;
-    background: selected ? #162820 : #141a23;
+    border-color: selected ? #3fb950 : #2d333d;
+    background: selected ? #12281c : (ta.has-hover ? #212630 : transparent);
+    animate background { duration: 120ms; easing: ease-out; }
 
-    TouchArea {
+    ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
-    HorizontalBox {
-        padding-left: 10px;
-        padding-right: 10px;
-        Text {
-            text: root.label;
-            font-size: 11px;
-            font-weight: selected ? 700 : 500;
-            color: selected ? #3fb950 : #9aa5b4;
-            vertical-alignment: center;
-        }
+    txt := Text {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        font-size: 11px;
+        font-weight: selected ? 700 : 500;
+        color: selected ? #56d364 : #9da7b3;
     }
 }
 
 export component MainWindow inherits Window {
     title: "Rorschach NIDS";
     icon: root.window-icon;
-    min-width: 1060px;
-    min-height: 680px;
-    background: #0f141b;
+    min-width: 1140px;
+    min-height: 720px;
+    background: #14171d;
 
     in-out property <image> window-icon;
     in-out property <int> current-tab: 0;
-    in-out property <int> connection-filter: 0; // 0: Todas, 1: ESTABLISHED, 2: TIME_WAIT, 3: Con Alerta
+    in-out property <int> connection-filter: 0;
+    in-out property <int> selected-conn-idx: 0;
+    in-out property <int> selected-dev-idx: 0;
     in-out property <bool> shield-enabled: true;
     in-out property <bool> auto-monitor-enabled: true;
-    in-out property <string> feedback-message: "NIDS activo • Analizando conexiones, bots y minería en segundo plano";
+    in-out property <string> feedback-message: "Analizando conexiones, túneles, bots y minería en tiempo real";
     in-out property <bool> feedback-is-error: false;
 
     in-out property <[UiDevice]> devices: [];
@@ -192,7 +280,6 @@ export component MainWindow inherits Window {
     in-out property <[UiNidsAlertItem]> active-alerts: [];
     in-out property <[UiNidsAlertItem]> nids-history: [];
 
-    // Inteligencia de amenazas y lista blanca
     in-out property <int> threat-indicators-count: 0;
     in-out property <int> allowlist-count: 0;
     in-out property <string> allowlist-path-text: "";
@@ -201,14 +288,12 @@ export component MainWindow inherits Window {
     in-out property <float> download-progress: 0.0;
     in-out property <string> download-speed-text: "";
 
-    // Resumen NIDS y alerta dedicada de minería
     in-out property <int> nids-alerts-count: 0;
-    in-out property <string> nids-summary-text: "NIDS en tiempo real • Sin actividad de bots, ataques ni minería detectada.";
+    in-out property <string> nids-summary-text: "Sin actividad de bots, ataques ni minería detectada.";
     in-out property <string> last-scan-label: "Esperando primer ciclo...";
     in-out property <bool> miner-alert-active: false;
     in-out property <string> miner-banner-text: "";
 
-    // Rutas SVG limpias (24x24)
     private property <string> svg-pulse: "M3 13h4l3-8 4 14 3-6h4v-2h-5.2l-1.8 3.6-4-14L5.8 11H3v2z";
     private property <string> svg-lan: "M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm11 1v-2h-2v2h-2v2h2v2h2v-2h2v-2h-2z";
     private property <string> svg-shield: "M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V13H5V6.3l7-3.11v9.8z";
@@ -223,850 +308,653 @@ export component MainWindow inherits Window {
     callback clear-nids-history();
     callback set-connection-filter(int);
 
-    HorizontalBox {
-        spacing: 0px;
+    HorizontalLayout {
         padding: 0px;
+        spacing: 0px;
 
-        // ==================== RAIL LATERAL (260px) ====================
+        // ==================== RAIL FLAT (VERDE ESMERALDA) ====================
         Rectangle {
-            width: 260px;
-            background: #0b0f15;
+            width: 56px;
+            background: #101318;
 
-            VerticalBox {
-                padding: 18px;
-                spacing: 22px;
-
-                // Marca
-                HorizontalBox {
-                    spacing: 12px;
-                    alignment: start;
-                    RorschachMark {
-                        emblem-image: root.window-icon;
-                    }
-                    VerticalBox {
-                        spacing: 2px;
-                        alignment: center;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: "Rorschach";
-                            font-size: 16px;
-                            font-weight: 800;
-                            color: #f0f6fc;
-                        }
-                        Text {
-                            text: "NIDS • GPLv3";
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: #3fb950;
-                        }
-                    }
-                }
-
-                // Navegación
-                VerticalBox {
-                    spacing: 6px;
-
-                    SideNavTab {
-                        label: "Monitor NIDS";
-                        icon-path: root.svg-pulse;
-                        active: root.current-tab == 0;
-                        clicked => {
-                            root.current-tab = 0;
-                            root.refresh-nids();
-                        }
-                    }
-
-                    SideNavTab {
-                        label: "Red Local (LAN)";
-                        icon-path: root.svg-lan;
-                        active: root.current-tab == 1;
-                        clicked => { root.current-tab = 1; }
-                    }
-
-                    SideNavTab {
-                        label: "Feeds de Amenazas";
-                        icon-path: root.svg-shield;
-                        active: root.current-tab == 2;
-                        clicked => { root.current-tab = 2; }
-                    }
-                }
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
 
                 Rectangle {
-                    vertical-stretch: 1;
+                    height: 50px;
+                    background: #1d6f32;
+                    EmeraldMark {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
 
-                // Pie del rail
-                VerticalBox {
-                    spacing: 10px;
-                    Rectangle {
-                        height: 1px;
-                        background: #1b222d;
+                RailIconButton {
+                    tooltip: "Monitor NIDS";
+                    icon-path: root.svg-pulse;
+                    active: root.current-tab == 0;
+                    clicked => {
+                        root.current-tab = 0;
+                        root.refresh-nids();
                     }
-                    HorizontalBox {
-                        padding-top: 4px;
-                        alignment: space-between;
+                }
+                RailIconButton {
+                    tooltip: "Red Local (LAN)";
+                    icon-path: root.svg-lan;
+                    active: root.current-tab == 1;
+                    clicked => { root.current-tab = 1; }
+                }
+                RailIconButton {
+                    tooltip: "Feeds de Amenazas";
+                    icon-path: root.svg-shield;
+                    active: root.current-tab == 2;
+                    clicked => { root.current-tab = 2; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Rectangle {
+                    height: 68px;
+                    background: #0d1015;
+
+                    Rectangle {
+                        y: 0px;
+                        width: 100%;
+                        height: 1px;
+                        background: #1f2530;
+                    }
+
+                    VerticalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 4px;
+                        alignment: center;
+
                         Text {
-                            text: "Vigilancia continua";
-                            font-size: 12px;
-                            color: #9aa5b4;
-                            vertical-alignment: center;
+                            text: "AUTO";
+                            font-size: 9px;
+                            font-weight: 700;
+                            color: root.auto-monitor-enabled ? #56d364 : #7d8594;
+                            horizontal-alignment: center;
                         }
-                        Switch {
+
+                        UiSwitch {
+                            x: (parent.width - self.width) / 2;
                             checked <=> root.auto-monitor-enabled;
                         }
                     }
-                    Text {
-                        text: root.last-scan-label;
-                        font-size: 11px;
-                        color: #6e7887;
-                    }
                 }
             }
         }
 
-        Rectangle {
-            width: 1px;
-            background: #1c2430;
-        }
+        Rectangle { width: 1px; background: #252a34; }
 
-        // ==================== LIENZO PRINCIPAL ====================
-        VerticalBox {
+        // ==================== ÁREA PRINCIPAL ====================
+        VerticalLayout {
             horizontal-stretch: 1;
-            padding-top: 22px;
-            padding-bottom: 20px;
-            padding-left: 26px;
-            padding-right: 26px;
-            spacing: 16px;
+            padding: 0px;
+            spacing: 0px;
 
-            // Banda superior de estado global
             Rectangle {
-                height: 74px;
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: root.nids-alerts-count > 0 ? #5c2128 : (shield-enabled ? #213d2e : #232a36);
-                background: root.nids-alerts-count > 0 ? #261216 : (shield-enabled ? #13211b : #161b22);
-
-                HorizontalBox {
-                    padding-left: 18px;
-                    padding-right: 18px;
-                    spacing: 12px;
-                    alignment: space-between;
-
-                    HorizontalBox {
-                        spacing: 12px;
-                        alignment: start;
-                        horizontal-stretch: 1;
-
-                        Rectangle {
-                            width: 14px;
-                            height: 36px;
-                            background: transparent;
-                            Rectangle {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: root.nids-alerts-count > 0 ? #f85149 : (shield-enabled ? #3fb950 : #6e7681);
-                            }
-                        }
-
-                        VerticalBox {
-                            spacing: 2px;
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Text {
-                                text: root.nids-alerts-count > 0
-                                    ? "Alerta NIDS: Actividad sospechosa detectada (" + root.nids-alerts-count + ")"
-                                    : (shield-enabled ? "Escudo NIDS activo y vigilando la red" : "Escudo en pausa");
-                                font-size: 15px;
-                                font-weight: 700;
-                                color: #f0f6fc;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: root.feedback-message;
-                                font-size: 12px;
-                                color: (root.feedback-is-error || root.nids-alerts-count > 0) ? #f85149 : #8b949e;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    HorizontalBox {
-                        spacing: 12px;
-                        alignment: center;
-
-                        Button {
-                            text: "Analizar Ahora";
-                            clicked => { root.refresh-nids(); }
-                        }
-
-                        Switch {
-                            checked <=> root.shield-enabled;
-                        }
-                    }
-                }
-            }
-
-            // ==================== PESTAÑA 0: MONITOR NIDS ====================
-            if current-tab == 0: VerticalBox {
-                vertical-stretch: 1;
-                spacing: 12px;
-
-                if root.miner-alert-active: Rectangle {
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: #7a232e;
-                    background: #331015;
-
-                    HorizontalBox {
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 10px;
-
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-alert;
-                                icon-color: #ff6b6b;
-                                icon-size: 20px;
-                            }
-                        }
-
-                        Text {
-                            text: root.miner-banner-text;
-                            font-size: 12px;
-                            font-weight: 700;
-                            color: #ffd6d6;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
+                height: 50px;
+                background: #181c24;
 
                 Rectangle {
-                    min-height: 40px;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: root.nids-alerts-count > 0 ? #5c2128 : #1e2633;
-                    background: root.nids-alerts-count > 0 ? #261216 : #141a23;
-
-                    HorizontalBox {
-                        padding-top: 8px;
-                        padding-bottom: 8px;
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 10px;
-                        alignment: start;
-
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-shield;
-                                icon-color: root.nids-alerts-count > 0 ? #f85149 : #3fb950;
-                                icon-size: 20px;
-                            }
-                        }
-
-                        Text {
-                            text: root.nids-summary-text;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: root.nids-alerts-count > 0 ? #f85149 : #c9d1d9;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                if root.active-alerts.length > 0: VerticalBox {
-                    spacing: 6px;
-                    HorizontalBox {
-                        spacing: 10px;
-                        alignment: start;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-alert;
-                                icon-color: #f85149;
-                                icon-size: 20px;
-                            }
-                        }
-                        Text {
-                            text: "Alertas Activas en Este Ciclo (" + root.active-alerts.length + ")";
-                            font-size: 13px;
-                            font-weight: 700;
-                            color: #f85149;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    ListView {
-                        height: 100px;
-                        for al in root.active-alerts: Rectangle {
-                            height: 34px;
-                            border-radius: 6px;
-                            background: #241518;
-                            HorizontalBox {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 10px;
-                                Text {
-                                    text: "[" + al.category + " • " + al.severity + "] " + al.remote-ip + ":" + al.remote-port;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    color: #f85149;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: al.reason;
-                                    font-size: 11px;
-                                    color: #f0f6fc;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Encabezado + filtros rápidos de conexiones
-                HorizontalBox {
-                    spacing: 12px;
-                    alignment: space-between;
-
-                    HorizontalBox {
-                        spacing: 10px;
-                        alignment: start;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-pulse;
-                                icon-color: #8b949e;
-                                icon-size: 20px;
-                            }
-                        }
-                        Text {
-                            text: "Conexiones Externas (" + root.connections.length + ")";
-                            font-size: 15px;
-                            font-weight: 700;
-                            color: #f0f6fc;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    HorizontalBox {
-                        spacing: 6px;
-                        alignment: end;
-
-                        FilterChip {
-                            label: "Todas";
-                            selected: root.connection-filter == 0;
-                            clicked => { root.set-connection-filter(0); }
-                        }
-                        FilterChip {
-                            label: "ESTABLISHED";
-                            selected: root.connection-filter == 1;
-                            clicked => { root.set-connection-filter(1); }
-                        }
-                        FilterChip {
-                            label: "TIME_WAIT";
-                            selected: root.connection-filter == 2;
-                            clicked => { root.set-connection-filter(2); }
-                        }
-                        FilterChip {
-                            label: "Con Alerta";
-                            selected: root.connection-filter == 3;
-                            clicked => { root.set-connection-filter(3); }
-                        }
-                    }
-                }
-
-                HorizontalBox {
-                    padding-left: 12px;
-                    padding-right: 26px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "DESTINO / HOST RESUELTO";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: "ESTADO";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        width: 136px;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "FIREWALL";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        width: 116px;
-                        horizontal-alignment: right;
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                ListView {
-                    vertical-stretch: 1;
-                    for conn[idx] in root.connections: VerticalBox {
-                        spacing: 0px;
-
-                        Rectangle {
-                            height: 54px;
-                            background: (conn.blocked || conn.threat-match) ? #241518 : transparent;
-                            border-radius: 6px;
-
-                            HorizontalBox {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 12px;
-
-                                VerticalBox {
-                                    spacing: 2px;
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-
-                                    Text {
-                                        text: conn.remote-ip + ":" + conn.remote-port;
-                                        font-size: 13px;
-                                        font-weight: 700;
-                                        color: (conn.blocked || conn.threat-match) ? #f85149 : #f0f6fc;
-                                    }
-
-                                    Text {
-                                        text: conn.resolved-host;
-                                        font-size: 11px;
-                                        color: conn.threat-match ? #f85149 : #58a6ff;
-                                        overflow: elide;
-                                    }
-                                }
-
-                                HorizontalBox {
-                                    width: 136px;
-                                    alignment: center;
-                                    padding: 0px;
-
-                                    Rectangle {
-                                        width: 124px;
-                                        height: 26px;
-                                        border-radius: 5px;
-                                        background: #171e29;
-
-                                        Text {
-                                            width: 100%;
-                                            height: 100%;
-                                            text: conn.state;
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            color: conn.state == "ESTABLISHED" ? #3fb950 : #9aa5b4;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                HorizontalBox {
-                                    width: 116px;
-                                    alignment: end;
-
-                                    Button {
-                                        text: conn.blocked ? "Bloqueada" : "Bloquear IP";
-                                        clicked => { root.block-remote-ip(idx); }
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            height: 1px;
-                            background: #181f2a;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                HorizontalBox {
-                    spacing: 12px;
-                    alignment: space-between;
-                    HorizontalBox {
-                        spacing: 10px;
-                        alignment: start;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-history;
-                                icon-color: #8b949e;
-                                icon-size: 20px;
-                            }
-                        }
-                        Text {
-                            text: "Bitácora Histórica (" + root.nids-history.length + ")";
-                            font-size: 14px;
-                            font-weight: 700;
-                            color: #f0f6fc;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Button {
-                        text: "Limpiar Bitácora";
-                        enabled: root.nids-history.length > 0;
-                        clicked => { root.clear-nids-history(); }
-                    }
-                }
-
-                if root.nids-history.length == 0: Rectangle {
-                    height: 44px;
-                    border-radius: 6px;
-                    background: #131820;
-                    HorizontalBox {
-                        padding-left: 14px;
-                        Text {
-                            text: "Sin incidentes registrados en la bitácora local.";
-                            font-size: 12px;
-                            color: #6e7887;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                if root.nids-history.length > 0: ListView {
-                    height: 96px;
-                    for item in root.nids-history: HorizontalBox {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 10px;
-                        Text {
-                            text: "[" + item.category + "] " + item.remote-ip + ":" + item.remote-port;
-                            font-size: 11px;
-                            font-weight: 700;
-                            color: #f85149;
-                        }
-                        Text {
-                            text: item.reason;
-                            font-size: 11px;
-                            color: #9aa5b4;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                }
-            }
-
-            // ==================== PESTAÑA 1: RED LOCAL (LAN) ====================
-            if current-tab == 1: VerticalBox {
-                vertical-stretch: 1;
-                spacing: 12px;
-
-                HorizontalBox {
-                    spacing: 12px;
-                    alignment: space-between;
-                    HorizontalBox {
-                        spacing: 10px;
-                        alignment: start;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            background: transparent;
-                            VectorIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                path-data: root.svg-lan;
-                                icon-color: #8b949e;
-                                icon-size: 20px;
-                            }
-                        }
-                        Text {
-                            text: "Dispositivos en la Red Local (" + root.devices.length + ")";
-                            font-size: 16px;
-                            font-weight: 700;
-                            color: #f0f6fc;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Button {
-                        text: "Escanear LAN";
-                        clicked => { root.refresh-network(); }
-                    }
-                }
-
-                HorizontalBox {
-                    padding-left: 12px;
-                    padding-right: 26px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "DISPOSITIVO / IP";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        horizontal-stretch: 1;
-                    }
-                    Text {
-                        text: "DIRECCIÓN MAC";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        width: 170px;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "ACCIÓN";
-                        font-size: 10px;
-                        font-weight: 700;
-                        letter-spacing: 0.8px;
-                        color: #6e7887;
-                        width: 124px;
-                        horizontal-alignment: right;
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                ListView {
-                    vertical-stretch: 1;
-                    for dev[idx] in root.devices: VerticalBox {
-                        spacing: 0px;
-
-                        Rectangle {
-                            height: 54px;
-                            background: dev.blocked ? #241518 : transparent;
-                            border-radius: 6px;
-
-                            HorizontalBox {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 12px;
-
-                                VerticalBox {
-                                    spacing: 2px;
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    Text {
-                                        text: dev.ip;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        color: dev.blocked ? #f85149 : #f0f6fc;
-                                    }
-                                    Text {
-                                        text: dev.hostname + "  •  " + dev.label;
-                                        font-size: 11px;
-                                        color: #8b949e;
-                                    }
-                                }
-
-                                Text {
-                                    text: dev.mac;
-                                    font-size: 12px;
-                                    color: #9aa5b4;
-                                    vertical-alignment: center;
-                                    horizontal-alignment: center;
-                                    width: 170px;
-                                }
-
-                                HorizontalBox {
-                                    width: 124px;
-                                    alignment: end;
-
-                                    if !dev.is-gateway && !dev.is-self: Button {
-                                        text: dev.blocked ? "Desbloquear" : "Bloquear";
-                                        clicked => { root.toggle-block(idx); }
-                                    }
-
-                                    if dev.is-gateway: Text {
-                                        text: "Gateway Seguro";
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        color: #3fb950;
-                                        vertical-alignment: center;
-                                    }
-
-                                    if dev.is-self: Text {
-                                        text: "Este Equipo";
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        color: #58a6ff;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            height: 1px;
-                            background: #181f2a;
-                        }
-                    }
-                }
-            }
-
-            // ==================== PESTAÑA 2: FEEDS DE AMENAZAS ====================
-            if current-tab == 2: VerticalBox {
-                vertical-stretch: 1;
-                spacing: 16px;
-
-                HorizontalBox {
-                    spacing: 10px;
-                    alignment: start;
-                    Rectangle {
-                        width: 24px;
-                        height: 24px;
-                        background: transparent;
-                        VectorIcon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            path-data: root.svg-shield;
-                            icon-color: #8b949e;
-                            icon-size: 20px;
-                        }
-                    }
-                    Text {
-                        text: "Inteligencia de Amenazas";
-                        font-size: 17px;
-                        font-weight: 700;
-                        color: #f0f6fc;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
+                    x: 18px;
+                    y: (parent.height - self.height) / 2;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.nids-alerts-count > 0 ? #f05242 : (root.shield-enabled ? #3fb950 : #6e7681);
                 }
 
                 Text {
-                    text: "Sincronizá la base local de indicadores para que el NIDS contraste cada conexión saliente en tiempo real.";
-                    font-size: 12px;
-                    color: #8b949e;
-                    wrap: word-wrap;
+                    x: 36px;
+                    y: (parent.height - self.height) / 2;
+                    text: root.current-tab == 0 ? "Detections & NIDS" : (root.current-tab == 1 ? "LAN Inventory" : "Threat Feeds");
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: #f0f6fc;
                 }
 
-                HorizontalBox {
-                    spacing: 16px;
-                    alignment: start;
-
-                    Button {
-                        text: root.updating-feeds ? "Sincronizando..." : "Sincronizar Feeds";
-                        enabled: !root.updating-feeds;
-                        clicked => { root.sync-updates(); }
-                    }
-
-                    Text {
-                        text: "Indicadores en caché: " + root.threat-indicators-count + "  •  Allowlist: " + root.allowlist-count;
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: #3fb950;
-                        vertical-alignment: center;
-                    }
+                Text {
+                    x: 215px;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.width - 470px;
+                    text: root.feedback-message;
+                    font-size: 11px;
+                    color: root.feedback-is-error ? #ff857a : #8b949e;
+                    overflow: elide;
                 }
 
-                if root.updating-feeds || root.download-progress > 0.0: VerticalBox {
-                    spacing: 6px;
+                FlatBtn {
+                    x: parent.width - self.width - 68px;
+                    y: (parent.height - self.height) / 2;
+                    label: "Analizar";
+                    variant: "ghost";
+                    clicked => { root.refresh-nids(); }
+                }
 
-                    HorizontalBox {
-                        alignment: space-between;
-                        Text {
-                            text: root.updating-feeds ? "Descargando inteligencia..." : "Estado de descarga";
-                            font-size: 11px;
-                            color: #8b949e;
+                UiSwitch {
+                    x: parent.width - self.width - 18px;
+                    y: (parent.height - self.height) / 2;
+                    checked <=> root.shield-enabled;
+                }
+            }
+
+            Rectangle { height: 1px; background: #252a34; }
+
+            Rectangle {
+                height: 62px;
+                background: #1b2029;
+
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 24px;
+                    alignment: center;
+
+                    FacetCol {
+                        title: "Alerts";
+                        value: "" + root.nids-alerts-count;
+                        value-color: root.nids-alerts-count > 0 ? #ff857a : #3fb950;
+                    }
+                    Rectangle { width: 1px; background: #2a303c; }
+                    FacetCol {
+                        title: "Connections";
+                        value: "" + root.connections.length;
+                    }
+                    Rectangle { width: 1px; background: #2a303c; }
+                    FacetCol {
+                        title: "Indicators";
+                        value: "" + root.threat-indicators-count;
+                        value-color: #56d364;
+                    }
+                    Rectangle { width: 1px; background: #2a303c; }
+                    FacetCol {
+                        title: "Allowlist";
+                        value: "" + root.allowlist-count;
+                    }
+                    Rectangle { width: 1px; background: #2a303c; }
+                    FacetCol {
+                        title: "Last Scan";
+                        value: root.last-scan-label;
+                        value-color: #9da7b3;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #252a34; }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: #14171d;
+                clip: true;
+
+                // TAB 0: MONITOR NIDS
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    x: root.current-tab == 0 ? 0px : -14px;
+                    opacity: root.current-tab == 0 ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+                    padding: 0px;
+                    spacing: 0px;
+                    animate opacity { duration: 150ms; easing: ease-out; }
+                    animate x { duration: 160ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        padding: 14px;
+                        spacing: 10px;
+
+                        if root.miner-alert-active: Rectangle {
+                            height: 34px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: #7a2424;
+                            background: #2b1113;
+
+                            IconSlot {
+                                x: 10px;
+                                y: (parent.height - self.height) / 2;
+                                path-data: root.svg-alert;
+                                icon-color: #ff857a;
+                                icon-size: 15px;
+                            }
+                            Text {
+                                x: 36px;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.width - 46px;
+                                text: root.miner-banner-text;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: #ffdcd8;
+                                overflow: elide;
+                            }
                         }
-                        Text {
-                            text: root.download-speed-text;
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: #58a6ff;
+
+                        HorizontalLayout {
+                            padding: 0px;
+                            spacing: 6px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                padding: 0px;
+                                spacing: 6px;
+                                FilterTab {
+                                    label: "All";
+                                    selected: root.connection-filter == 0;
+                                    clicked => { root.set-connection-filter(0); }
+                                }
+                                FilterTab {
+                                    label: "ESTABLISHED";
+                                    selected: root.connection-filter == 1;
+                                    clicked => { root.set-connection-filter(1); }
+                                }
+                                FilterTab {
+                                    label: "TIME_WAIT";
+                                    selected: root.connection-filter == 2;
+                                    clicked => { root.set-connection-filter(2); }
+                                }
+                                FilterTab {
+                                    label: "Alerts";
+                                    selected: root.connection-filter == 3;
+                                    clicked => { root.set-connection-filter(3); }
+                                }
+                            }
+
+                            Text {
+                                text: root.nids-summary-text;
+                                font-size: 11px;
+                                color: #8b949e;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #252a34; }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for conn[idx] in root.connections: VerticalLayout {
+                                padding: 0px;
+                                spacing: 0px;
+
+                                row-ta := TouchArea {
+                                    height: 46px;
+                                    Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        background: idx == root.selected-conn-idx
+                                            ? #1a2420
+                                            : (row-ta.has-hover ? #191e27 : transparent);
+                                        animate background { duration: 110ms; easing: ease-out; }
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: 3px;
+                                            height: parent.height;
+                                            background: conn.blocked || conn.threat-match ? #f05242 : (idx == root.selected-conn-idx ? #3fb950 : transparent);
+                                        }
+
+                                        Text {
+                                            x: 14px;
+                                            y: 7px;
+                                            text: conn.remote-ip + ":" + conn.remote-port;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: (conn.blocked || conn.threat-match) ? #ff857a : #f0f6fc;
+                                        }
+                                        Text {
+                                            x: 14px;
+                                            y: 25px;
+                                            width: parent.width - 150px;
+                                            text: conn.resolved-host == "" ? "Sin registro PTR inverso" : conn.resolved-host;
+                                            font-size: 11px;
+                                            color: conn.threat-match ? #ff857a : #56d364;
+                                            overflow: elide;
+                                        }
+
+                                        Rectangle {
+                                            x: parent.width - 112px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 98px;
+                                            height: 22px;
+                                            border-radius: 3px;
+                                            background: conn.state == "ESTABLISHED" ? #12261c : #222732;
+                                            Text {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                text: conn.state;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                color: conn.state == "ESTABLISHED" ? #56d364 : #9da7b3;
+                                            }
+                                        }
+                                    }
+                                    clicked => { root.selected-conn-idx = idx; }
+                                }
+                                Rectangle { height: 1px; background: #1d222b; }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #252a34; }
+                        HorizontalLayout {
+                            padding: 0px;
+                            alignment: space-between;
+                            Text {
+                                text: "History (" + root.nids-history.length + ")";
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: #d6dce5;
+                                vertical-alignment: center;
+                            }
+                            FlatBtn {
+                                label: "Clear";
+                                enabled: root.nids-history.length > 0;
+                                clicked => { root.clear-nids-history(); }
+                            }
                         }
                     }
+
+                    Rectangle { width: 1px; background: #252a34; }
 
                     Rectangle {
-                        height: 6px;
-                        border-radius: 3px;
-                        background: #1c232e;
+                        width: 310px;
+                        background: #171b22;
 
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "CONNECTION DETAILS";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: #8b949e;
+                            }
+
+                            if root.connections.length > 0: VerticalLayout {
+                                padding: 0px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: root.connections[root.selected-conn-idx].remote-ip + ":" + root.connections[root.selected-conn-idx].remote-port;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    color: #f0f6fc;
+                                }
+                                Text {
+                                    text: root.connections[root.selected-conn-idx].resolved-host == ""
+                                        ? "Sin registro PTR inverso"
+                                        : root.connections[root.selected-conn-idx].resolved-host;
+                                    font-size: 12px;
+                                    color: #56d364;
+                                    wrap: word-wrap;
+                                }
+
+                                Rectangle { height: 1px; background: #252a34; }
+
+                                Text {
+                                    text: "Local: " + root.connections[root.selected-conn-idx].local-addr;
+                                    font-size: 11px;
+                                    color: #9da7b3;
+                                }
+                                Text {
+                                    text: "State: " + root.connections[root.selected-conn-idx].state;
+                                    font-size: 11px;
+                                    color: #9da7b3;
+                                }
+                                Text {
+                                    text: root.connections[root.selected-conn-idx].threat-match
+                                        ? "Feed Match: YES"
+                                        : "Feed Match: Clean";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.connections[root.selected-conn-idx].threat-match ? #ff857a : #3fb950;
+                                }
+
+                                FlatBtn {
+                                    label: root.connections[root.selected-conn-idx].blocked ? "Desbloquear IP" : "Bloquear IP";
+                                    variant: root.connections[root.selected-conn-idx].blocked ? "danger" : "accent";
+                                    clicked => { root.block-remote-ip(root.selected-conn-idx); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 1: RED LOCAL (LAN)
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    x: root.current-tab == 1 ? 0px : (root.current-tab > 1 ? -14px : 14px);
+                    opacity: root.current-tab == 1 ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+                    padding: 0px;
+                    spacing: 0px;
+                    animate opacity { duration: 150ms; easing: ease-out; }
+                    animate x { duration: 160ms; easing: ease-out; }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        padding: 14px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            padding: 0px;
+                            alignment: space-between;
+                            Text {
+                                text: "LAN Devices (" + root.devices.length + ")  •  Verde: online  •  Rojo: Conectado hace menos de 6hs";
+                                font-size: 12px;
+                                color: #9da7b3;
+                                vertical-alignment: center;
+                            }
+                            FlatBtn {
+                                label: "Escanear LAN";
+                                variant: "accent";
+                                clicked => { root.refresh-network(); }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: #252a34; }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for dev[idx] in root.devices: VerticalLayout {
+                                padding: 0px;
+                                spacing: 0px;
+
+                                dev-ta := TouchArea {
+                                    height: 50px;
+                                    Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        background: idx == root.selected-dev-idx
+                                            ? #1a2420
+                                            : (dev-ta.has-hover ? #191e27 : transparent);
+
+                                        Rectangle {
+                                            x: 12px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: dev.online ? #3fb950 : #f05242;
+                                        }
+                                        Text {
+                                            x: 30px;
+                                            y: 7px;
+                                            text: dev.ip;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: dev.blocked ? #ff857a : #f0f6fc;
+                                        }
+                                        Text {
+                                            x: 30px;
+                                            y: 26px;
+                                            width: parent.width - 315px;
+                                            text: dev.hostname + " • " + dev.label + " • " + dev.vendor;
+                                            font-size: 11px;
+                                            color: #8b949e;
+                                            overflow: elide;
+                                        }
+                                        Rectangle {
+                                            x: parent.width - 278px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 74px;
+                                            height: 20px;
+                                            border-radius: 3px;
+                                            border-width: 1px;
+                                            border-color: dev.link-type == "Wi-Fi" ? #1f4259 : (dev.link-type == "Ethernet" ? #235333 : #2d333d);
+                                            background: dev.link-type == "Wi-Fi" ? #12222d : (dev.link-type == "Ethernet" ? #142a1d : #222732);
+                                            Text {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                text: dev.link-type == "" ? "Wi-Fi" : dev.link-type;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                color: dev.link-type == "Wi-Fi" ? #7cc4fa : (dev.link-type == "Ethernet" ? #56d364 : #9da7b3);
+                                            }
+                                        }
+                                        Text {
+                                            x: parent.width - 194px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: dev.mac;
+                                            font-size: 11px;
+                                            color: #9da7b3;
+                                        }
+                                    }
+                                    clicked => { root.selected-dev-idx = idx; }
+                                }
+                                Rectangle { height: 1px; background: #1d222b; }
+                            }
+                        }
+                    }
+
+                    Rectangle { width: 1px; background: #252a34; }
+
+                    Rectangle {
+                        width: 310px;
+                        background: #171b22;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "HOST DETAILS";
+                                font-size: 10px;
+                                font-weight: 700;
+                                color: #8b949e;
+                            }
+
+                            if root.devices.length > 0: VerticalLayout {
+                                padding: 0px;
+                                spacing: 8px;
+                                Text {
+                                    text: root.devices[root.selected-dev-idx].ip;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    color: #f0f6fc;
+                                }
+                                Text {
+                                    text: root.devices[root.selected-dev-idx].hostname;
+                                    font-size: 12px;
+                                    color: #56d364;
+                                }
+                                Text {
+                                    text: "Vendor: " + root.devices[root.selected-dev-idx].vendor;
+                                    font-size: 11px;
+                                    color: #e6edf3;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Link: " + (root.devices[root.selected-dev-idx].link-type == "" ? "Wi-Fi" : root.devices[root.selected-dev-idx].link-type);
+                                    font-size: 11px;
+                                    color: root.devices[root.selected-dev-idx].link-type == "Wi-Fi" ? #7cc4fa : #d6dce5;
+                                }
+                                Text {
+                                    text: "MAC: " + root.devices[root.selected-dev-idx].mac;
+                                    font-size: 11px;
+                                    color: #9da7b3;
+                                }
+                                Text {
+                                    text: root.devices[root.selected-dev-idx].online ? "Status: Online" : "Status: Seen in last 6h";
+                                    font-size: 11px;
+                                    color: root.devices[root.selected-dev-idx].online ? #3fb950 : #ff857a;
+                                }
+
+                                if !root.devices[root.selected-dev-idx].is-gateway && !root.devices[root.selected-dev-idx].is-self: FlatBtn {
+                                    label: root.devices[root.selected-dev-idx].blocked ? "Desbloquear" : "Bloquear";
+                                    variant: root.devices[root.selected-dev-idx].blocked ? "danger" : "accent";
+                                    clicked => { root.toggle-block(root.selected-dev-idx); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: FEEDS DE AMENAZAS
+                VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    x: root.current-tab == 2 ? 0px : 14px;
+                    opacity: root.current-tab == 2 ? 1.0 : 0.0;
+                    visible: self.opacity > 0.01;
+                    padding: 20px;
+                    spacing: 14px;
+                    animate opacity { duration: 150ms; easing: ease-out; }
+                    animate x { duration: 160ms; easing: ease-out; }
+
+                    Text {
+                        text: "Threat Intelligence Feeds";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: #f0f6fc;
+                    }
+                    Text {
+                        text: "Sincronizá la base local de indicadores para detectar pools, C2, túneles y dominios maliciosos.";
+                        font-size: 12px;
+                        color: #9da7b3;
+                    }
+
+                    HorizontalLayout {
+                        padding: 0px;
+                        spacing: 14px;
+                        alignment: start;
+                        FlatBtn {
+                            label: root.updating-feeds ? "Sincronizando..." : "Sincronizar Feeds";
+                            variant: "accent";
+                            enabled: !root.updating-feeds;
+                            clicked => { root.sync-updates(); }
+                        }
+                        Text {
+                            text: "Indicadores: " + root.threat-indicators-count + "  •  Allowlist: " + root.allowlist-count;
+                            font-size: 12px;
+                            color: #3fb950;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.updating-feeds || root.download-progress > 0.0: Rectangle {
+                        height: 6px;
+                        background: #222732;
                         Rectangle {
                             height: 6px;
-                            border-radius: 3px;
                             width: parent.width * Math.clamp(root.download-progress, 0.0, 1.0);
                             background: #3fb950;
+                            animate width { duration: 160ms; easing: ease-out; }
                         }
                     }
-                }
 
-                Rectangle {
-                    height: 1px;
-                    background: #1e2633;
-                }
-
-                Rectangle {
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: #1e2633;
-                    background: #141a23;
-
-                    VerticalBox {
-                        padding: 14px;
-                        spacing: 6px;
-                        Text {
-                            text: root.update-status-text;
-                            font-size: 12px;
-                            color: #c9d1d9;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Archivo de lista blanca (allowlist): " + root.allowlist-path-text;
-                            font-size: 11px;
-                            color: #8b949e;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
+                    Rectangle { height: 1px; background: #252a34; }
+                    Text { text: root.update-status-text; font-size: 12px; color: #e6edf3; }
+                    Text { text: "Allowlist: " + root.allowlist-path-text; font-size: 11px; color: #8b949e; }
+                    Rectangle { vertical-stretch: 1; }
                 }
             }
         }

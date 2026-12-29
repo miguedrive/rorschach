@@ -9,13 +9,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NidsAlert {
     pub timestamp: String,
-    pub category: String,     // "BOT / ATAQUE", "MINERÍA RED", "MINERÍA PROCESO", "COMPORTAMIENTO"
+    pub category: String,     // "BOT / ATAQUE", "MINERÍA RED", "MINERÍA PROCESO", "VPN / TÚNEL", "COMPORTAMIENTO"
     pub remote_ip: String,
     pub remote_port: String,
     pub resolved_host: String,
     pub severity: String,     // "ALTA" o "MEDIA"
     pub reason: String,
     pub blockable_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct VpnBaseline {
+    interfaces: Vec<String>,
+    default_routes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +44,14 @@ const MINER_PORT_HINTS: &[(u16, &str)] = &[
     (45560, "Puerto habitual de pools Monero/RandomX (45560)"),
     (50001, "Puerto Stratum / TCP clásico (50001)"),
     (50002, "Puerto Stratum / TLS clásico (50002)"),
+];
+
+const VPN_PORT_HINTS: &[(u16, &str)] = &[
+    (500, "Puerto IKE/IPsec habitual en túneles VPN (500)"),
+    (1194, "Puerto OpenVPN (1194)"),
+    (1723, "Puerto PPTP VPN heredado (1723)"),
+    (4500, "Puerto NAT-T / IPsec VPN (4500)"),
+    (51820, "Puerto WireGuard VPN (51820)"),
 ];
 
 const POOL_HOST_KEYWORDS: &[&str] = &[
@@ -99,6 +113,16 @@ const KNOWN_MINER_PROCESSES: &[&str] = &[
     "wildrig",
 ];
 
+#[cfg(target_os = "windows")]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 fn threat_feed_cache_path() -> PathBuf {
     let mut base = std::env::temp_dir();
     base.push("rorschach_threat_feed.txt");
@@ -108,6 +132,12 @@ fn threat_feed_cache_path() -> PathBuf {
 fn nids_history_file_path() -> PathBuf {
     let mut base = std::env::temp_dir();
     base.push("rorschach_nids_history.json");
+    base
+}
+
+fn vpn_baseline_file_path() -> PathBuf {
+    let mut base = std::env::temp_dir();
+    base.push("rorschach_vpn_baseline.json");
     base
 }
 
@@ -121,7 +151,7 @@ fn ensure_allowlist_file_exists(path: &PathBuf) {
     if !path.exists() {
         let template = "# Lista blanca local de Rorschach NIDS (una entrada por línea)\n\
                         # Podés poner IPs exactas (ej: 192.168.1.50), subredes CIDR IPv4 (ej: 10.0.0.0/24)\n\
-                        # o fragmentos de dominio/host (ej: mi-servicio.local)\n";
+                        # o fragmentos de dominio/host (ej: mi-servicio.local o vpn.empresa.com)\n";
         let _ = std::fs::write(path, template);
     }
 }
@@ -243,13 +273,151 @@ pub fn clear_nids_alerts_history() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn collect_vpn_interfaces_and_routes() -> VpnBaseline {
+    let mut interfaces = Vec::new();
+    let mut default_routes = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = hidden_command("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match 'TAP|TUN|WireGuard|Wintun|VPN|OpenVPN|PPP' } | Select-Object -ExpandProperty Name",
+            ])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let name = line.trim();
+                if !name.is_empty() {
+                    interfaces.push(name.to_string());
+                }
+            }
+        }
+
+        if let Ok(out) = hidden_command("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | ForEach-Object { \"$($_.InterfaceAlias)|$($_.NextHop)|$($_.RouteMetric)\" }",
+            ])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let r = line.trim();
+                if !r.is_empty() {
+                    default_routes.push(r.to_string());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("ip").args(["-br", "link"]).output() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let lower = line.to_lowercase();
+                if lower.contains("tun")
+                    || lower.contains("tap")
+                    || lower.contains("wg")
+                    || lower.contains("vpn")
+                {
+                    if let Some(name) = line.split_whitespace().next() {
+                        interfaces.push(name.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Ok(out) = Command::new("ip").args(["route", "show", "default"]).output() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let r = line.trim();
+                if !r.is_empty() {
+                    default_routes.push(r.to_string());
+                }
+            }
+        }
+    }
+
+    interfaces.sort();
+    interfaces.dedup();
+    default_routes.sort();
+    default_routes.dedup();
+
+    VpnBaseline {
+        interfaces,
+        default_routes,
+    }
+}
+
+fn detect_stealth_vpn_changes(now_ts: &str, allowlist: &[String]) -> Vec<NidsAlert> {
+    let mut alerts = Vec::new();
+    let current = collect_vpn_interfaces_and_routes();
+    let path = vpn_baseline_file_path();
+
+    let previous: Option<VpnBaseline> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<VpnBaseline>(&raw).ok());
+
+    if let Ok(json) = serde_json::to_string_pretty(&current) {
+        let _ = std::fs::write(&path, json);
+    }
+
+    let Some(prev) = previous else {
+        return alerts;
+    };
+
+    let prev_ifaces: HashSet<&String> = prev.interfaces.iter().collect();
+    for iface in &current.interfaces {
+        if !prev_ifaces.contains(iface) {
+            let iface_lower = iface.to_lowercase();
+            if allowlist.iter().any(|a| a.len() >= 3 && iface_lower.contains(a)) {
+                continue;
+            }
+            alerts.push(NidsAlert {
+                timestamp: now_ts.to_string(),
+                category: "VPN / TÚNEL".to_string(),
+                remote_ip: iface.clone(),
+                remote_port: "IFACE".to_string(),
+                resolved_host: "Adaptador virtual de túnel".to_string(),
+                severity: "ALTA".to_string(),
+                reason: "Se levantó una interfaz VPN/TUN/TAP nueva respecto a la línea base"
+                    .to_string(),
+                blockable_ip: None,
+            });
+        }
+    }
+
+    let prev_routes: HashSet<&String> = prev.default_routes.iter().collect();
+    for route in &current.default_routes {
+        if !prev_routes.contains(route) {
+            let route_lower = route.to_lowercase();
+            if allowlist.iter().any(|a| a.len() >= 3 && route_lower.contains(a)) {
+                continue;
+            }
+            alerts.push(NidsAlert {
+                timestamp: now_ts.to_string(),
+                category: "VPN / TÚNEL".to_string(),
+                remote_ip: "0.0.0.0/0".to_string(),
+                remote_port: "ROUTE".to_string(),
+                resolved_host: route.clone(),
+                severity: "MEDIA".to_string(),
+                reason: "Cambio detectado en la ruta por defecto / gateway del sistema".to_string(),
+                blockable_ip: None,
+            });
+        }
+    }
+
+    alerts
+}
+
 fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
     let mut alerts = Vec::new();
     let mut seen = HashSet::new();
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output() {
+        if let Ok(output) = hidden_command("tasklist").args(["/FO", "CSV", "/NH"]).output() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines() {
                 let cols: Vec<String> = line
@@ -315,7 +483,7 @@ fn detect_active_miner_processes(now_ts: &str) -> Vec<NidsAlert> {
     alerts
 }
 
-/// Evalúa conexiones externas contra feeds de botnets/atacantes, pools de minería y anomalías
+/// Evalúa conexiones externas, procesos de minería y cambios de VPN/túneles ocultos
 pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation {
     let indicators = load_local_threat_indicators();
     let allowlist = load_allowlist_entries();
@@ -325,6 +493,7 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
     let now_ts = current_unix_timestamp_str();
 
     alerts.extend(detect_active_miner_processes(&now_ts));
+    alerts.extend(detect_stealth_vpn_changes(&now_ts, &allowlist));
 
     let mut ports_per_ip: HashMap<String, HashSet<String>> = HashMap::new();
     for conn in connections {
@@ -347,7 +516,7 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
         let port_num = conn.remote_port.parse::<u16>().unwrap_or(0);
         let has_ptr = !host_lower.starts_with("sin registro");
 
-        // A) Contraste contra feeds públicos descargados (Blocklist.de, SSLBL, Feodo Tracker, URLhaus)
+        // A) Contraste contra feeds públicos descargados
         let feed_hit = indicators.contains(&ip_lower)
             || (has_ptr
                 && indicators
@@ -423,7 +592,24 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
             }
         }
 
-        // D) Puertos IRC / Telnet sospechosos de bots
+        // D) Puertos típicos de túneles VPN no listados en allowlist
+        if let Some((_, vpn_desc)) = VPN_PORT_HINTS.iter().find(|(p, _)| *p == port_num) {
+            let key = format!("vpnport:{}:{}", conn.remote_ip, conn.remote_port);
+            if seen_keys.insert(key) {
+                alerts.push(NidsAlert {
+                    timestamp: now_ts.clone(),
+                    category: "VPN / TÚNEL".to_string(),
+                    remote_ip: conn.remote_ip.clone(),
+                    remote_port: conn.remote_port.clone(),
+                    resolved_host: conn.resolved_host.clone(),
+                    severity: "MEDIA".to_string(),
+                    reason: format!("{} sin respaldo en allowlist local", vpn_desc),
+                    blockable_ip: Some(conn.remote_ip.clone()),
+                });
+            }
+        }
+
+        // E) Puertos IRC / Telnet sospechosos de bots
         if matches!(port_num, 23 | 6660..=6669) {
             matched_ips.insert(conn.remote_ip.clone());
             let key = format!("botport:{}:{}", conn.remote_ip, conn.remote_port);
@@ -444,7 +630,7 @@ pub fn evaluate_network_nids(connections: &[ActiveConnection]) -> NidsEvaluation
             }
         }
 
-        // E) Múltiples puertos simultáneos hacia la misma IP externa
+        // F) Múltiples puertos simultáneos hacia la misma IP externa
         if let Some(ports) = ports_per_ip.get(&conn.remote_ip) {
             if ports.len() >= 4 {
                 matched_ips.insert(conn.remote_ip.clone());

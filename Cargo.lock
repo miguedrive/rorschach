@@ -4557,6 +4557,8 @@ dependencies = [
  "anyhow",
  "image",
  "rorschach-core",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",

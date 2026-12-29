@@ -44,6 +44,16 @@ struct KnownDevicesStore {
     known_macs: Vec<String>,
 }
 
+#[cfg(target_os = "windows")]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 fn local_computer_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -88,31 +98,10 @@ fn resolve_device_hostname(ip_str: &str, is_gateway: bool, is_self: bool) -> Str
         let _ = tx.send(resolved);
     });
 
-    if let Ok(Some(name)) = rx.recv_timeout(Duration::from_millis(250)) {
+    if let Ok(Some(name)) = rx.recv_timeout(Duration::from_millis(120)) {
         let trimmed = name.trim().to_string();
         if !trimmed.is_empty() && trimmed != ip_str {
             return trimmed;
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(output) = Command::new("nbtstat").args(["-A", ip_str]).output() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if line.contains("<00>") || line.contains("<20>") {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if let Some(first) = parts.first() {
-                        let candidate = first.trim();
-                        if !candidate.is_empty()
-                            && !candidate.starts_with("WORKGROUP")
-                            && !candidate.starts_with("MSHOME")
-                        {
-                            return candidate.to_string();
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -164,7 +153,7 @@ fn is_valid_mac(mac: &str) -> bool {
             .all(|byte_str| byte_str.len() == 2 && u8::from_str_radix(byte_str, 16).is_ok())
 }
 
-fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
+fn ping_sweep_local_subnet_async(subnet_prefix: [u8; 3]) {
     #[cfg(target_os = "windows")]
     {
         std::thread::spawn(move || {
@@ -175,8 +164,8 @@ fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
                     subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host
                 );
                 handles.push(std::thread::spawn(move || {
-                    let _ = Command::new("ping")
-                        .args(["-n", "1", "-w", "150", &ip])
+                    let _ = hidden_command("ping")
+                        .args(["-n", "1", "-w", "80", &ip])
                         .output();
                 }));
             }
@@ -189,20 +178,87 @@ fn ping_sweep_local_subnet(subnet_prefix: [u8; 3]) {
     #[cfg(target_os = "linux")]
     {
         std::thread::spawn(move || {
+            let mut handles = Vec::new();
             for host in 1u8..=254u8 {
                 let ip = format!(
                     "{}.{}.{}.{}",
                     subnet_prefix[0], subnet_prefix[1], subnet_prefix[2], host
                 );
-                let _ = Command::new("ping")
-                    .args(["-c", "1", "-W", "1", &ip])
-                    .output();
+                handles.push(std::thread::spawn(move || {
+                    let _ = Command::new("ping")
+                        .args(["-c", "1", "-W", "1", &ip])
+                        .output();
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
             }
         });
     }
 }
 
-pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
+fn read_arp_table_entries(gateway_ip: &str) -> Vec<(String, String, bool)> {
+    let mut entries = Vec::new();
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(output) = Command::new("ip").args(["neigh", "show"]).output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 5 && parts.contains(&"lladdr") {
+                    let ip = parts[0].to_string();
+                    if ip.parse::<Ipv4Addr>().is_err() {
+                        continue;
+                    }
+                    if let Some(pos) = parts.iter().position(|&x| x == "lladdr") {
+                        if let Some(mac_raw) = parts.get(pos + 1) {
+                            let mac = mac_raw.to_uppercase();
+                            if is_valid_mac(&mac) && !mac.starts_with("FF:FF:FF") {
+                                entries.push((ip.clone(), mac, ip == gateway_ip));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(output) = hidden_command("arp").args(["-a"]).output() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    let ip = parts[0].to_string();
+                    if ip.parse::<Ipv4Addr>().is_err() {
+                        continue;
+                    }
+                    let mac = parts[1].replace('-', ":").to_uppercase();
+                    if is_valid_mac(&mac)
+                        && !mac.starts_with("01:00:5E")
+                        && !mac.starts_with("FF:FF:FF")
+                    {
+                        entries.push((ip.clone(), mac, ip == gateway_ip));
+                    }
+                }
+            }
+        }
+    }
+
+    entries
+}
+
+/// Escaneo progresivo: emite dispositivos en tiempo real vía `on_device` y avisa progreso `on_progress(done, total, status)`.
+pub fn scan_local_network_streaming<FDevice, FProgress>(
+    mut on_device: FDevice,
+    mut on_progress: FProgress,
+) -> Result<Vec<NetworkDevice>>
+where
+    FDevice: FnMut(NetworkDevice),
+    FProgress: FnMut(usize, usize, String),
+{
     let active_iface = find_active_interface();
     let mut self_ip_str = String::new();
     let mut self_mac_str = String::new();
@@ -211,14 +267,14 @@ pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
         if let Some(ipv4) = iface.ipv4.first() {
             self_ip_str = ipv4.addr.to_string();
             let octets = ipv4.addr.octets();
-            ping_sweep_local_subnet([octets[0], octets[1], octets[2]]);
+            ping_sweep_local_subnet_async([octets[0], octets[1], octets[2]]);
         }
         if let Some(mac) = iface.mac_addr {
             self_mac_str = mac.to_string().to_uppercase();
         }
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    on_progress(0, 1, "Descubriendo interfaz y gateway...".to_string());
 
     let gateway_ip = default_net::get_default_gateway()
         .map(|g| g.ip_addr.to_string())
@@ -235,85 +291,58 @@ pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
         };
         let is_gw = self_ip_str == gateway_ip;
         let hostname = resolve_device_hostname(&self_ip_str, is_gw, true);
-        devices.push(NetworkDevice {
+        let dev = NetworkDevice {
             device_type: guess_device_label(&self_ip_str, &mac_clean, &hostname, is_gw, true),
             ip: self_ip_str,
             mac: mac_clean,
             hostname,
             is_gateway: is_gw,
             blocked: false,
-        });
+        };
+        on_device(dev.clone());
+        devices.push(dev);
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(output) = Command::new("ip").args(["neigh", "show"]).output() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 5 && parts.contains(&"lladdr") {
-                    let ip = parts[0].to_string();
-                    if ip.parse::<Ipv4Addr>().is_err() || !seen_ips.insert(ip.clone()) {
-                        continue;
-                    }
-                    if let Some(pos) = parts.iter().position(|&x| x == "lladdr") {
-                        if let Some(mac_raw) = parts.get(pos + 1) {
-                            let mac = mac_raw.to_uppercase();
-                            if is_valid_mac(&mac) && !mac.starts_with("FF:FF:FF") {
-                                let is_gw = ip == gateway_ip;
-                                let hostname = resolve_device_hostname(&ip, is_gw, false);
-                                devices.push(NetworkDevice {
-                                    device_type: guess_device_label(
-                                        &ip, &mac, &hostname, is_gw, false,
-                                    ),
-                                    ip,
-                                    mac,
-                                    hostname,
-                                    is_gateway: is_gw,
-                                    blocked: false,
-                                });
-                            }
-                        }
-                    }
-                }
+    let rounds = [180u64, 350u64, 550u64];
+    for (round_idx, wait_ms) in rounds.iter().enumerate() {
+        on_progress(
+            round_idx,
+            rounds.len(),
+            format!("Sondeando subred LAN (pasada {}/{})...", round_idx + 1, rounds.len()),
+        );
+        std::thread::sleep(Duration::from_millis(*wait_ms));
+
+        let arp_entries = read_arp_table_entries(&gateway_ip);
+        let total_entries = arp_entries.len();
+        for (i, (ip, mac, is_gw)) in arp_entries.into_iter().enumerate() {
+            if !seen_ips.insert(ip.clone()) {
+                continue;
             }
+            let hostname = resolve_device_hostname(&ip, is_gw, false);
+            let dev = NetworkDevice {
+                device_type: guess_device_label(&ip, &mac, &hostname, is_gw, false),
+                ip,
+                mac,
+                hostname,
+                is_gateway: is_gw,
+                blocked: false,
+            };
+            on_device(dev.clone());
+            devices.push(dev);
+            on_progress(
+                i + 1,
+                total_entries.max(1),
+                format!("Detectados {} equipos en LAN...", devices.len()),
+            );
         }
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(output) = Command::new("arp").args(["-a"]).output() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    let ip = parts[0].to_string();
-                    if ip.parse::<Ipv4Addr>().is_err() || !seen_ips.insert(ip.clone()) {
-                        continue;
-                    }
-
-                    let mac = parts[1].replace('-', ":").to_uppercase();
-                    if is_valid_mac(&mac)
-                        && !mac.starts_with("01:00:5E")
-                        && !mac.starts_with("FF:FF:FF")
-                    {
-                        let is_gw = ip == gateway_ip;
-                        let hostname = resolve_device_hostname(&ip, is_gw, false);
-                        devices.push(NetworkDevice {
-                            device_type: guess_device_label(&ip, &mac, &hostname, is_gw, false),
-                            ip,
-                            mac,
-                            hostname,
-                            is_gateway: is_gw,
-                            blocked: false,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
+    on_progress(1, 1, format!("Escaneo LAN finalizado ({} equipos).", devices.len()));
     Ok(devices)
+}
+
+pub fn scan_local_network() -> Result<Vec<NetworkDevice>> {
+    scan_local_network_streaming(|_| {}, |_, _, _| {})
 }
 
 pub fn toggle_device_block(ip_str: &str, currently_blocked: bool) -> Result<bool> {
@@ -409,7 +438,10 @@ pub fn list_active_connections() -> Vec<ActiveConnection> {
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = Command::new("netstat").args(["-ano", "-p", "TCP"]).output() {
+        if let Ok(output) = hidden_command("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .output()
+        {
             let stdout = String::from_utf8_lossy(&output.stdout);
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
