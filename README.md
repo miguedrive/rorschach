@@ -13,9 +13,11 @@
 
 ## Descarga
 
-* **Windows (Instalador MSI - x86_64):**  
-  [Descargar última versión (`rorschach-gui-0.1.0-x86_64.msi`)](https://github.com/miguedrive/rorschach/releases/latest)
-* **Todas las versiones y código fuente:**  
+* **Windows (Instalador MSI - x86_64):**
+  [Descargar última versión (`rorschach-gui-0.1.1-x86_64.msi`)](https://github.com/miguedrive/rorschach/releases/latest)
+* **Linux (Binario - x86_64):**
+  [Descargar última versión (`rorschach-gui-linux-x86_64.tar.gz`)](https://github.com/miguedrive/rorschach/releases/latest)
+* **Todas las versiones y código fuente:**
   [GitHub Releases](https://github.com/miguedrive/rorschach/releases)
 
 > **Nota sobre privilegios:** Para aplicar o quitar reglas de bloqueo en el firewall del sistema operativo, ejecutá **Rorschach NIDS** como **Administrador** en Windows o con `root`/`sudo` en Linux.
