@@ -1,9 +1,11 @@
 [package]
 name = "rorschach-gui"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
+version = "0.1.0"
+edition = "2021"
+authors = ["Miguel Casas"]
+license = "GPL-3.0"
+description = "Open-source network intrusion detection and miner monitoring desktop app"
+repository = "https://github.com/miguedrive/rorschach"
 [dependencies]
 anyhow.workspace = true
 slint.workspace = true
@@ -19,3 +21,5 @@ image = "0.25"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
+[package.metadata.wix]
+eula = false
