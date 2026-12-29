@@ -20,7 +20,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             artifact_name: rorschach-gui-linux-x86_64.tar.gz
           - label: macos-arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: rorschach-gui-macos-arm64.tar.gz
           - label: macos-x86_64
