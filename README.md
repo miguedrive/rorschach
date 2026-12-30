@@ -58,7 +58,7 @@
 
 ---
 
-## Mini Documentación
+## Documentación
 
 ### Uso de la Lista Blanca (`allowlist`)
 Para evitar falsos positivos con IPs o servicios de confianza, editá el archivo `rorschach_allowlist.txt` ubicado en el directorio temporal del sistema (`%TEMP%` en Windows o `/tmp` en Linux). Soporta una entrada por línea:
